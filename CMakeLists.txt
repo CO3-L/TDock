@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(TDock VERSION 1.0.1 LANGUAGES C CXX)
+project(TDock VERSION 1.0.2 LANGUAGES C CXX)
 
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "TDock requires the x64 Visual Studio C++ toolchain and Windows SDK.")

@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net;
@@ -108,11 +109,14 @@ namespace TDock {
         private const uint SymOptExactSymbols = 0x00000400;
         private const uint SymOptNoPrompts = 0x00080000;
         private const ulong SyntheticBaseAddress = 0x140000000UL;
-        private static readonly byte[] PdbMsfMagic = Encoding.ASCII.GetBytes("Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0");
+        // The 'D' after SUB is a literal byte. A variable-width \x escape would consume it.
+        private static readonly byte[] PdbMsfMagic = Encoding.ASCII.GetBytes("Microsoft C/C++ MSF 7.00\r\n\u001ADS\0\0\0");
         private static readonly object DbgHelpLock = new object();
 
         private readonly object stateLock = new object();
         private readonly string mappingName;
+        private readonly Action<ExplorerPeIdentity, string> download;
+        private readonly Func<long> timestamp;
         private string cachedPath;
         private long cachedFileLength;
         private long cachedFileTicks;
@@ -126,13 +130,39 @@ namespace TDock {
 
         private ExplorerPeIdentity pendingIdentity;
         private bool downloading;
-        private bool hasPendingError;
         private string pendingError;
+        private int retrySeconds;
+        private long retryAt;
         private HttpWebRequest activeRequest;
         private bool disposed;
 
-        internal ExplorerSymbolManager(string mappingName = MappingName) {
+        internal ExplorerSymbolManager(string mappingName = MappingName,
+                                       Action<ExplorerPeIdentity, string> download = null, Func<long> timestamp = null) {
             this.mappingName = mappingName;
+            this.download = download ?? DownloadPdb;
+            this.timestamp = timestamp ?? Stopwatch.GetTimestamp;
+        }
+
+        internal void ResetRetry() {
+            lock (stateLock) {
+                retryAt = 0;
+                retrySeconds = 0;
+                pendingError = null;
+            }
+        }
+
+        internal bool TryGetWaitMessage(out string message) {
+            lock (stateLock) {
+                if (downloading) {
+                    message = "正在获取当前 Explorer 版本的动画符号…";
+                } else if (retryAt != 0 && timestamp() < retryAt) {
+                    message = "动画资源下载中断，将自动重试。";
+                } else {
+                    message = "";
+                    return false;
+                }
+                return true;
+            }
         }
 
         internal static string DefaultCacheDirectory {
@@ -167,13 +197,11 @@ namespace TDock {
                 if (hasPublished && publishedIdentity.Equals(identity)) {
                     return SymbolPrepareState.Ready;
                 }
-                if (downloading && pendingIdentity.Equals(identity)) {
-                    waitingMessage = "正在获取当前 Explorer 版本的动画符号…";
-                    return SymbolPrepareState.Pending;
-                }
-                if (hasPendingError && pendingIdentity.Equals(identity)) {
+                if (!downloading && !pendingIdentity.Equals(identity)) ResetRetry();
+                // The normal refresh loop drives retries only while animation is requested.
+                if (TryGetWaitMessage(out waitingMessage)) return SymbolPrepareState.Pending;
+                if (pendingError != null) {
                     errorMessage = pendingError;
-                    hasPendingError = false;
                     pendingError = null;
                     return SymbolPrepareState.Failed;
                 }
@@ -188,13 +216,8 @@ namespace TDock {
 
             lock (stateLock) {
                 if (disposed) return SymbolPrepareState.Failed;
-                if (downloading && pendingIdentity.Equals(identity)) {
-                    waitingMessage = "正在获取当前 Explorer 版本的动画符号…";
-                    return SymbolPrepareState.Pending;
-                }
+                if (TryGetWaitMessage(out waitingMessage)) return SymbolPrepareState.Pending;
                 downloading = true;
-                hasPendingError = false;
-                pendingError = null;
                 pendingIdentity = identity;
             }
 
@@ -208,6 +231,7 @@ namespace TDock {
 
         private void DownloadAndResolve(string explorerPath, string cacheDirectory, ExplorerPeIdentity identity) {
             string failure = null;
+            bool retry = false;
             string tempDir = null;
             try {
                 ValidateCacheDirectory(cacheDirectory);
@@ -215,7 +239,7 @@ namespace TDock {
                 tempDir = Path.Combine(cacheDirectory, "tmp-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(tempDir);
                 string pdbPath = Path.Combine(tempDir, identity.PdbName);
-                DownloadPdb(identity, pdbPath);
+                download(identity, pdbPath);
                 if (IsDisposed()) return;
 
                 ExplorerSymbolMap map;
@@ -227,7 +251,9 @@ namespace TDock {
                 }
             } catch (WebException error) {
                 using (var response = error.Response as HttpWebResponse) {
-                    if (response != null && response.StatusCode == HttpStatusCode.NotFound) {
+                    if (IsTransient(error.Status, response == null ? 0 : (int)response.StatusCode)) {
+                        retry = true;
+                    } else if (response != null && response.StatusCode == HttpStatusCode.NotFound) {
                         failure = "微软符号服务器暂未提供当前 Explorer 版本的符号，请稍后重试。";
                     } else {
                         failure = "无法下载当前 Explorer 版本的动画符号，联网后可重新开启「动画」。";
@@ -241,14 +267,33 @@ namespace TDock {
                     try { Directory.Delete(tempDir, true); } catch { }
                 }
                 lock (stateLock) {
-                    if (pendingIdentity.Equals(identity)) {
-                        downloading = false;
-                        if (failure != null) {
-                            hasPendingError = true;
-                            pendingError = failure;
-                        }
+                    downloading = false;
+                    pendingError = failure;
+                    if (retry && !disposed) {
+                        retrySeconds = retrySeconds == 0 ? 15 : Math.Min(300, retrySeconds * 2);
+                        retryAt = timestamp() + retrySeconds * Stopwatch.Frequency;
+                    } else {
+                        retrySeconds = 0;
+                        retryAt = 0;
                     }
                 }
+            }
+        }
+
+        internal static bool IsTransient(WebExceptionStatus status, int httpStatus) {
+            if (httpStatus != 0) return httpStatus == 408 || httpStatus == 429 || httpStatus >= 500;
+            switch (status) {
+                case WebExceptionStatus.NameResolutionFailure:
+                case WebExceptionStatus.ProxyNameResolutionFailure:
+                case WebExceptionStatus.ConnectFailure:
+                case WebExceptionStatus.Timeout:
+                case WebExceptionStatus.ConnectionClosed:
+                case WebExceptionStatus.ReceiveFailure:
+                case WebExceptionStatus.SendFailure:
+                case WebExceptionStatus.KeepAliveFailure:
+                    return true;
+                default:
+                    return false;
             }
         }
 
@@ -412,26 +457,7 @@ namespace TDock {
                     using (Stream input = response.GetResponseStream())
                     using (var output = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None)) {
                         if (input == null) throw new IOException("Empty symbol response.");
-                        byte[] buffer = new byte[65536];
-                        byte[] header = new byte[PdbMsfMagic.Length];
-                        int headerRead = 0;
-                        long total = 0;
-                        int read;
-                        while ((read = input.Read(buffer, 0, buffer.Length)) > 0) {
-                            if (IsDisposed()) throw new OperationCanceledException();
-                            total += read;
-                            if (total > MaxPdbBytes) throw new IOException("Symbol file exceeds size limit.");
-                            if (headerRead < header.Length) {
-                                int copy = Math.Min(read, header.Length - headerRead);
-                                Buffer.BlockCopy(buffer, 0, header, headerRead, copy);
-                                headerRead += copy;
-                            }
-                            output.Write(buffer, 0, read);
-                        }
-                        if (headerRead < PdbMsfMagic.Length) throw new IOException("Truncated symbol file.");
-                        for (int i = 0; i < PdbMsfMagic.Length; i++) {
-                            if (header[i] != PdbMsfMagic[i]) throw new IOException("Invalid PDB header.");
-                        }
+                        CopyPdb(input, output, response.ContentLength);
                     }
                 }
             } finally {
@@ -439,6 +465,32 @@ namespace TDock {
                     if (ReferenceEquals(activeRequest, request)) activeRequest = null;
                 }
             }
+        }
+
+        internal void CopyPdb(Stream input, Stream output, long expectedLength) {
+            byte[] buffer = new byte[65536];
+            long total = 0;
+            while (true) {
+                if (IsDisposed()) throw new OperationCanceledException();
+                int read;
+                try {
+                    read = input.Read(buffer, 0, buffer.Length);
+                } catch (IOException error) {
+                    throw new WebException("Symbol download interrupted.", error, WebExceptionStatus.ReceiveFailure, null);
+                }
+                if (read == 0) break;
+                if (total + read > MaxPdbBytes) throw new IOException("Symbol file exceeds size limit.");
+                // The response may split the 32-byte signature across multiple reads.
+                for (int i = 0; i < read && total + i < PdbMsfMagic.Length; ++i) {
+                    if (buffer[i] != PdbMsfMagic[total + i]) throw new InvalidDataException("Invalid PDB header.");
+                }
+                output.Write(buffer, 0, read);
+                total += read;
+            }
+            if (expectedLength >= 0 && total != expectedLength) {
+                throw new WebException("Symbol download interrupted.", WebExceptionStatus.ReceiveFailure);
+            }
+            if (total < PdbMsfMagic.Length) throw new InvalidDataException("Truncated symbol file.");
         }
 
         private bool IsDisposed() {

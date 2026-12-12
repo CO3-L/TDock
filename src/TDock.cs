@@ -9,8 +9,8 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("TDock")]
 [assembly: System.Reflection.AssemblyProduct("TDock")]
 [assembly: System.Reflection.AssemblyDescription("Windows 10 原生任务栏动画与居中")]
-[assembly: System.Reflection.AssemblyVersion("1.0.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.0.2.0")]
 
 namespace TDock {
     internal sealed class TrayApplication : ApplicationContext {

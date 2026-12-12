@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param()
+param([switch]$OnlineSymbols)
 
 $ErrorActionPreference = 'Stop'
 $build = Join-Path $PSScriptRoot 'build'
@@ -28,9 +28,9 @@ try {
     $expected = @('README.md','TDock.exe','TDockNative.dll','TDock-Uninstall.exe','MinHook-LICENSE.txt')
     if (Compare-Object $expected @((Get-ChildItem -LiteralPath $pkg -Force).Name)) { throw 'Unexpected package contents.' }
     $runner = Join-Path $run 'Regression.exe'
-    & $compiler /nologo /codepage:65001 /platform:x64 /main:TDock.Regression "/win32manifest:$manifest" "/out:$runner" /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:Microsoft.CSharp.dll @inputs (Join-Path $PSScriptRoot 'tests\Regression.cs')
+    & $compiler /nologo /debug:pdbonly /codepage:65001 /platform:x64 /main:TDock.Regression "/win32manifest:$manifest" "/out:$runner" /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:Microsoft.CSharp.dll @inputs (Join-Path $PSScriptRoot 'tests\Regression.cs')
     if ($LASTEXITCODE) { throw 'Regression tests failed to compile.' }
-    & $runner $pkg $run
+    & $runner $pkg $run $OnlineSymbols.IsPresent
     if ($LASTEXITCODE) { throw 'Regression tests failed.' }
 } finally {
     if ((Split-Path -Parent $run) -eq $build -and (Split-Path -Leaf $run) -match '^tests-[0-9a-f]{32}$') {

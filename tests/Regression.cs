@@ -1,5 +1,8 @@
 using System;
+using System.Diagnostics;
 using System.IO;
+using System.Linq;
+using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -13,6 +16,7 @@ namespace TDock {
         private static readonly ManualResetEvent Delivered = new ManualResetEvent(false);
         private static IntPtr receiver;
         private static volatile bool animation;
+        private static volatile bool stopped;
         private static int configurations;
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -40,6 +44,7 @@ namespace TDock {
             if (m.Msg == MessageId) {
                 switch (m.WParam.ToInt32()) {
                     case 2: m.Result = (IntPtr)NativeEffects.BackendVersion; return;
+                    case 3: stopped = true; m.Result = (IntPtr)0x54440002; return;
                     case 5: m.Result = (IntPtr)CenterState.Centered; return;
                     case 4:
                         if (++configurations == 2) Thread.Sleep(1600);
@@ -74,6 +79,14 @@ namespace TDock {
                 Check(effects.SyncTaskList(receiver, true, true, 720).State == EffectState.On && animation, "reconcile after timeout");
                 effects.SyncTaskList(receiver, true, true, 720);
                 Check(configurations == 3, "no redundant configuration");
+                var fallback = typeof(NativeEffects).GetMethod("SyncWithoutAnimation",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                var waiting = (EffectResult)fallback.Invoke(effects, new object[] { receiver, true, 720, true, "retry", false });
+                Check(waiting.State == EffectState.Waiting && !waiting.AnimationFailed &&
+                      waiting.Center == CenterState.Centered && !animation, "network wait preserves centering");
+                waiting = (EffectResult)fallback.Invoke(effects, new object[] { receiver, false, 720, true, "retry", false });
+                Check(waiting.Center == CenterState.Off && stopped, "centering can be disabled while waiting for symbols");
+                effects.Dispose();
             } finally {
                 PostMessage(receiver, 0x8012, IntPtr.Zero, IntPtr.Zero);
                 thread.Join(2000);
@@ -188,7 +201,107 @@ namespace TDock {
                 "uninstall removes cached symbols directory");
         }
 
-        private static void TestExplorerSymbols(string temp) {
+        private sealed class FragmentedStream : MemoryStream {
+            internal FragmentedStream(byte[] bytes) : base(bytes) { }
+            public override int Read(byte[] buffer, int offset, int count) {
+                return base.Read(buffer, offset, Position < 32 ? Math.Min(count, 3) : count);
+            }
+        }
+
+        private static void TestPdbDownload(string temp) {
+            // The Framework compiler generates an independent MSF 7.0 file for this test executable.
+            byte[] bytes = File.ReadAllBytes(Path.Combine(temp, "Regression.pdb"));
+            using (var manager = new ExplorerSymbolManager())
+            using (var output = new MemoryStream()) {
+                manager.CopyPdb(new FragmentedStream(bytes), output, bytes.Length);
+                Check(bytes.SequenceEqual(output.ToArray()), "real compiler PDB with fragmented signature");
+                bool interrupted = false;
+                try { manager.CopyPdb(new MemoryStream(bytes, 0, 32), Stream.Null, bytes.Length); }
+                catch (WebException e) { interrupted = e.Status == WebExceptionStatus.ReceiveFailure; }
+                Check(interrupted, "incomplete HTTP response is retryable");
+                bool truncated = false;
+                try { manager.CopyPdb(new MemoryStream(bytes, 0, 31), Stream.Null, -1); }
+                catch (InvalidDataException) { truncated = true; }
+                Check(truncated, "reject a 31-byte signature");
+                bytes[26] ^= 1;
+                bool invalid = false;
+                try { manager.CopyPdb(new FragmentedStream(bytes), Stream.Null, -1); }
+                catch (InvalidDataException) { invalid = true; }
+                Check(invalid, "reject corrupt PDB signature");
+            }
+        }
+
+        private static void TestSymbolRetries(string explorer, string temp) {
+            string cacheDir = Path.Combine(temp, "retry-cache");
+            int attempts = 0;
+            long now = 0;
+            bool offline = true;
+            using (var manager = new ExplorerSymbolManager(@"Local\TDock.Test." + Guid.NewGuid().ToString("N"),
+                (id, file) => {
+                    Interlocked.Increment(ref attempts);
+                    if (offline) throw new WebException("Offline", WebExceptionStatus.NameResolutionFailure);
+                    throw new InvalidDataException("Invalid PDB header.");
+                }, () => Interlocked.Read(ref now))) {
+                string wait, error;
+                Check(manager.Prepare(explorer, cacheDir, (g,a,s) => true, out wait, out error) == SymbolPrepareState.Ready &&
+                    attempts == 0, "known builds never download symbols");
+                int[] delays = { 15, 30, 60, 120, 240, 300, 300 };
+                int expected = 0;
+                foreach (int seconds in delays) {
+                    string initial;
+                    ++expected;
+                    Check(manager.Prepare(explorer, cacheDir, null, out initial, out error) == SymbolPrepareState.Pending &&
+                        SpinWait.SpinUntil(() => {
+                            string status;
+                            return manager.TryGetWaitMessage(out status) && status != initial;
+                        }, 5000) && attempts == expected, "schedule retry in " + seconds + "s");
+                    now += (seconds - 1) * Stopwatch.Frequency;
+                    Check(manager.Prepare(explorer, cacheDir, null, out wait, out error) == SymbolPrepareState.Pending &&
+                        attempts == expected && error == "", "no extra request before retry");
+                    if (expected < delays.Length) now += Stopwatch.Frequency;
+                }
+                offline = false;
+                manager.ResetRetry();
+                Check(manager.Prepare(explorer, cacheDir, null, out wait, out error) == SymbolPrepareState.Pending &&
+                    SpinWait.SpinUntil(() => {
+                        string status;
+                        return !manager.TryGetWaitMessage(out status);
+                    }, 5000) &&
+                    manager.Prepare(explorer, cacheDir, null, out wait, out error) == SymbolPrepareState.Failed &&
+                    attempts == expected + 1, "manual restart skips remaining delay and corrupt download stops retries");
+            }
+            Check(ExplorerSymbolManager.IsTransient(WebExceptionStatus.ProtocolError, 503) &&
+                  ExplorerSymbolManager.IsTransient(WebExceptionStatus.ProtocolError, 429) &&
+                  !ExplorerSymbolManager.IsTransient(WebExceptionStatus.ProtocolError, 404) &&
+                  !ExplorerSymbolManager.IsTransient(WebExceptionStatus.TrustFailure, 0),
+                  "retry temporary service failures only");
+        }
+
+        private static void TestOnlineSymbols(string explorer, ExplorerPeIdentity id, string temp) {
+            string cacheDir = Path.Combine(temp, "online-cache");
+            string mapping = @"Local\TDock.Test." + Guid.NewGuid().ToString("N");
+            string wait, error;
+            using (var manager = new ExplorerSymbolManager(mapping)) {
+                Check(manager.Prepare(explorer, cacheDir, null, out wait, out error) == SymbolPrepareState.Pending,
+                    "start real Microsoft symbol download without the known table");
+                var timer = Stopwatch.StartNew();
+                SymbolPrepareState result;
+                do {
+                    Thread.Sleep(200);
+                    result = manager.Prepare(explorer, cacheDir, null, out wait, out error);
+                } while (result == SymbolPrepareState.Pending && timer.Elapsed.TotalSeconds < 75);
+                if (result != SymbolPrepareState.Ready) throw new Exception(error + wait);
+                ExplorerSymbolMap map;
+                Check(ExplorerSymbolManager.TryReadCache(cacheDir, id, out map) && map.Matches(id),
+                    "resolve and cache matching Microsoft Explorer symbols");
+            }
+            using (var manager = new ExplorerSymbolManager(mapping, (i, file) => { throw new Exception("Offline"); })) {
+                Check(manager.Prepare(explorer, cacheDir, null, out wait, out error) == SymbolPrepareState.Ready,
+                    "reuse real Explorer cache offline");
+            }
+        }
+
+        private static void TestExplorerSymbols(string temp, bool online) {
             Check(Marshal.SizeOf(typeof(ExplorerSymbolMap)) == ExplorerSymbolMap.ByteSize, "ExplorerSymbolMap binary size");
             string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
             ExplorerPeIdentity id;
@@ -226,13 +339,16 @@ namespace TDock {
                     "symbol manager publishes cached symbols offline");
             }
             Check(!manager.Publish(id, sample), "disposed symbol manager rejects late publish");
+            TestPdbDownload(temp);
+            TestSymbolRetries(explorer, temp);
+            if (online) TestOnlineSymbols(explorer, id, temp);
         }
 
         [STAThread]
         private static int Main(string[] args) {
             try {
                 TestPackage(args[0], args[1]);
-                TestExplorerSymbols(args[1]);
+                TestExplorerSymbols(args[1], args.Length > 2 && Boolean.Parse(args[2]));
                 TestStartup(args[1]);
                 TestPanel();
                 TestDelayedReply();

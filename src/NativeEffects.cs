@@ -64,6 +64,7 @@ namespace TDock {
         private int appliedSettings;
         private IntPtr appliedTaskList;
         private uint failedStopProcess;
+        private uint pendingSymbolProcess;
 
         public void Dispose() {
             symbols.Dispose();
@@ -92,6 +93,8 @@ namespace TDock {
                 return new EffectResult(EffectState.Error, "无法初始化 TDock 与任务栏的通信。");
             }
 
+            // Only a user-level disable resets the delay. Center-only updates during a download must not.
+            if (!animate) symbols.ResetRetry();
             return SyncTaskList(FindTaskList(), animate, center, duration);
         }
 
@@ -133,7 +136,7 @@ namespace TDock {
             if (!enabled) return new EffectResult(EffectState.Off, "已停用");
 
             if (animate && (appliedTaskList != taskList || (appliedSettings & AnimateFlag) == 0)) {
-                EffectResult prepared = PrepareAnimationSymbols(taskList, center, duration);
+                EffectResult prepared = PrepareAnimationSymbols(taskList, center, duration, state == BackendVersion);
                 if (prepared != null) return prepared;
             }
 
@@ -179,13 +182,18 @@ namespace TDock {
                 animate ? "已启用 · Windows 原生任务栏" : "动画已停用", layout);
         }
 
-        private EffectResult PrepareAnimationSymbols(IntPtr taskList, bool center, int duration) {
+        private EffectResult PrepareAnimationSymbols(IntPtr taskList, bool center, int duration, bool backendActive) {
             uint pid;
             if (GetWindowThreadProcessId(taskList, out pid) == 0 || pid == 0) {
                 return new EffectResult(EffectState.Waiting, "正在等待任务栏重建。");
             }
             if (pid == failedStopProcess) {
                 return new EffectResult(EffectState.Error, "请先重启资源管理器，再启用 TDock。");
+            }
+            // Avoid enumerating Explorer modules every second during a network outage.
+            string waitingMessage;
+            if (pid == pendingSymbolProcess && symbols.TryGetWaitMessage(out waitingMessage)) {
+                return SyncWithoutAnimation(taskList, center, duration, backendActive, waitingMessage, false);
             }
             string explorerPath;
             try {
@@ -217,23 +225,26 @@ namespace TDock {
                 return new EffectResult(EffectState.Error, "无法读取 TDock 组件。请检查安装目录权限。");
             }
 
-            string waitingMessage;
             string errorMessage;
             SymbolPrepareState state = symbols.Prepare(explorerPath, IsKnownExplorerBuild, out waitingMessage, out errorMessage);
+            pendingSymbolProcess = state == SymbolPrepareState.Pending ? pid : 0;
             if (state == SymbolPrepareState.Ready) return null;
+            bool failed = state == SymbolPrepareState.Failed;
+            return SyncWithoutAnimation(taskList, center, duration, backendActive, failed ? errorMessage : waitingMessage, failed);
+        }
 
+        private EffectResult SyncWithoutAnimation(IntPtr taskList, bool center, int duration, bool backendActive,
+                                                  string message, bool failed) {
             CenterState layout = CenterState.Off;
-            if (center) {
-                EffectResult centerOnly = SyncTaskList(taskList, false, true, duration);
+            if (center || backendActive) {
+                EffectResult centerOnly = SyncTaskList(taskList, false, center, duration);
                 if (centerOnly.State == EffectState.Unsupported || centerOnly.State == EffectState.Conflict ||
                     centerOnly.State == EffectState.Error) {
                     return centerOnly;
                 }
                 layout = centerOnly.Center;
             }
-            return state == SymbolPrepareState.Pending
-                ? new EffectResult(EffectState.Waiting, waitingMessage, layout)
-                : new EffectResult(EffectState.Error, errorMessage, layout, true);
+            return new EffectResult(failed ? EffectState.Error : EffectState.Waiting, message, layout, failed);
         }
 
         private bool IsKnownExplorerBuild(Guid pdb, uint age, uint imageSize) {
