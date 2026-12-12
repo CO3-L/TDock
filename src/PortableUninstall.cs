@@ -115,11 +115,9 @@ namespace TDock {
         }
 
         private static int ContinueCacheCleanup(PendingCacheCleanup pending, bool fromLogon) {
-            string[] blocked = RetryCache(pending, false);
-            if (blocked == null && !fromLogon) {
-                throw new IOException("TDock 正在使用运行缓存。退出 TDock 后可再次打开清理工具。");
-            }
-            if (blocked != null && blocked.Length != 0) {
+            string[] blocked = RetryCache(pending, false, fromLogon ? 3000 : 0);
+            RequireCleanupLock(blocked, pending.Executable);
+            if (blocked.Length != 0) {
                 if (fromLogon) throw new IOException("运行缓存仍被占用。可再次打开此清理工具：" +
                     Environment.NewLine + pending.Executable);
                 using (var dialog = new CacheCleanupDialog(pending, false)) {
@@ -133,9 +131,17 @@ namespace TDock {
             return 0;
         }
 
-        private static string[] RetryCache(PendingCacheCleanup pending, bool restartExplorer) {
+        internal static void RequireCleanupLock(string[] blocked, string executable) {
+            // RunOnce may already have been consumed. Keep the plan and helper for manual retry.
+            if (blocked == null) {
+                throw new IOException("TDock 正在运行，清理计划已保留。退出 TDock 后请双击以下工具继续清理。" +
+                    Environment.NewLine + executable);
+            }
+        }
+
+        private static string[] RetryCache(PendingCacheCleanup pending, bool restartExplorer, int waitMs = 0) {
             using (var controller = new Mutex(false, ControllerWindow.MutexName)) {
-                if (!ControllerWindow.TryAcquire(controller, 0)) return null;
+                if (!ControllerWindow.TryAcquire(controller, waitMs)) return null;
                 try {
                     string[] blocked = pending.RemoveFiles();
                     if (restartExplorer && blocked.Length != 0) {

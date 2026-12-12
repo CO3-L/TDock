@@ -40,7 +40,9 @@ $source = Join-Path $PSScriptRoot 'src'
 $sources = @('TDock.cs','TrayPanel.cs','TrayPanelEdge.cs','TrayMenuTheme.cs','NativeEffects.cs','RuntimeLibrary.cs','Preferences.cs','StartupShortcut.cs','ControllerWindow.cs') | ForEach-Object { Join-Path $source $_ }
 $manifest = Join-Path $source 'TDock.manifest'
 $icon = Join-Path $PSScriptRoot 'assets\TDock.ico'
-& $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ "/win32manifest:$manifest" "/win32icon:$icon" "/out:$dist\TDock.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:Microsoft.CSharp.dll @sources
+$nativeHash = Join-Path $build 'TDockNative.sha256'
+(Get-FileHash -LiteralPath (Join-Path $dist 'TDockNative.dll') -Algorithm SHA256).Hash | Set-Content -LiteralPath $nativeHash -Encoding Ascii
+& $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ "/win32manifest:$manifest" "/win32icon:$icon" "/resource:$nativeHash,TDock.NativeSHA256,private" "/out:$dist\TDock.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:Microsoft.CSharp.dll @sources
 if ($LASTEXITCODE -ne 0) { throw 'Tray application compilation failed.' }
 
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'third_party\minhook-1.3.4\LICENSE.txt') -Destination (Join-Path $dist 'MinHook-LICENSE.txt') -Force

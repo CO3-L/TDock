@@ -27,6 +27,7 @@ namespace TDock {
         private readonly Label readout;
         private readonly Label minimum;
         private readonly Label maximum;
+        private readonly LinkLabel resetDuration;
         private readonly Label status;
         private readonly Label saveStatus;
         private readonly Font titleFont;
@@ -50,32 +51,42 @@ namespace TDock {
 
             titleFont = new Font(Font.FontFamily, 11, FontStyle.Bold);
             var title = new Label {
-                Text = "TDock", AutoSize = true, Font = titleFont, Margin = new Padding(8, 1, 8, 9)
+                Text = "TDock  " + typeof(TrayPanel).Assembly.GetName().Version.ToString(3),
+                AutoSize = true, Font = titleFont, Margin = new Padding(8, 1, 8, 9)
             };
             AnimationSwitch = new TraySwitch("动画") { Enabled = supported };
             CenterSwitch = new TraySwitch("居中") { Enabled = supported };
-            StartupSwitch = new TraySwitch("开机自启") { Enabled = supported, Checked = StartupShortcut.Enabled };
+            StartupSwitch = new TraySwitch("开机自启") { Enabled = supported };
             Duration = new DurationSlider(duration) { Enabled = supported };
             readout = CreateLabel("", ContentAlignment.MiddleRight);
             minimum = CreateLabel(Seconds(NativeEffects.MinimumDuration), ContentAlignment.MiddleLeft);
             maximum = CreateLabel(Seconds(NativeEffects.MaximumDuration), ContentAlignment.MiddleRight);
+            resetDuration = new LinkLabel {
+                Text = "恢复默认", AccessibleName = "恢复默认弹跳时长 " + Seconds(NativeEffects.DefaultDuration),
+                Dock = DockStyle.Fill, Margin = Padding.Empty, TextAlign = ContentAlignment.MiddleCenter,
+                LinkBehavior = LinkBehavior.HoverUnderline
+            };
+            resetDuration.LinkClicked += (sender, args) =>
+                Duration.Value = NativeEffects.DefaultDuration / NativeEffects.DurationStep;
             Duration.ValueChanged += (sender, args) => UpdateDurationReadout();
             UpdateDurationReadout();
 
             var durationLayout = new TableLayoutPanel {
-                ColumnCount = 2, RowCount = 3, Dock = DockStyle.Fill, Margin = Padding.Empty
+                ColumnCount = 3, RowCount = 3, Dock = DockStyle.Fill, Margin = Padding.Empty
             };
-            durationLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60));
-            durationLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40));
+            durationLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33));
+            durationLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34));
+            durationLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33));
             durationLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
             durationLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             durationLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 20));
             durationLayout.Controls.Add(CreateLabel("弹跳时长", ContentAlignment.MiddleLeft), 0, 0);
-            durationLayout.Controls.Add(readout, 1, 0);
+            durationLayout.Controls.Add(readout, 2, 0);
             durationLayout.Controls.Add(Duration, 0, 1);
-            durationLayout.SetColumnSpan(Duration, 2);
+            durationLayout.SetColumnSpan(Duration, 3);
             durationLayout.Controls.Add(minimum, 0, 2);
-            durationLayout.Controls.Add(maximum, 1, 2);
+            durationLayout.Controls.Add(resetDuration, 1, 2);
+            durationLayout.Controls.Add(maximum, 2, 2);
             durationCard = new RoundedTrayCard {
                 Height = 90, MinimumSize = new Size(0, 90), Dock = DockStyle.Fill,
                 Margin = new Padding(0, 5, 0, 6), Padding = new Padding(10, 8, 10, 7)
@@ -159,6 +170,7 @@ namespace TDock {
         }
 
         private static void SetNote(Label note, string text) {
+            if (note.Text == text) return;
             note.Text = text;
             note.Visible = text.Length != 0;
         }
@@ -169,6 +181,7 @@ namespace TDock {
 
         private void UpdateDurationReadout() {
             readout.Text = Seconds(Duration.Milliseconds);
+            resetDuration.Visible = Duration.Enabled && Duration.Milliseconds != NativeEffects.DefaultDuration;
         }
 
         private Point PopupLocation(Point anchor, Size popupSize) {
@@ -189,6 +202,7 @@ namespace TDock {
             BackColor = current.Surface;
             ForeColor = current.Text;
             durationCard.BackColor = current.Field;
+            resetDuration.LinkColor = resetDuration.ActiveLinkColor = current.Text;
             foreach (Label label in new[] { minimum, maximum, status, saveStatus }) label.ForeColor = current.Muted;
             AnimationSwitch.ApplyTheme(current);
             CenterSwitch.ApplyTheme(current);

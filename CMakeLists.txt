@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(TDock VERSION 0.1.21 LANGUAGES C CXX)
+project(TDock VERSION 1.0.0 LANGUAGES C CXX)
 
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "TDock requires the x64 Visual Studio C++ toolchain and Windows SDK.")
@@ -25,3 +25,7 @@ target_compile_options(TDockNative PRIVATE /utf-8 "$<$<COMPILE_LANGUAGE:CXX>:/EH
 target_link_libraries(TDockNative PRIVATE comctl32 user32 gdi32 msimg32 ole32 oleaut32 oleacc shell32 propsys windowscodecs uuid)
 
 install(TARGETS TDockNative RUNTIME DESTINATION .)
+
+add_executable(TDockResamplingTest EXCLUDE_FROM_ALL tests/ResamplingTest.cpp)
+target_compile_features(TDockResamplingTest PRIVATE cxx_std_20)
+target_include_directories(TDockResamplingTest PRIVATE src)

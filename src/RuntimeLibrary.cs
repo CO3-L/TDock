@@ -10,14 +10,20 @@ namespace TDock {
     internal static class RuntimeLibrary {
         internal static string Prepare(string source) {
             string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TDock", "Runtime");
-            return Prepare(source, folder);
+            using (var stream = typeof(RuntimeLibrary).Assembly.GetManifestResourceStream("TDock.NativeSHA256")) {
+                if (stream == null) throw new IOException("缺少组件校验信息，请重新解压 TDock。");
+                using (var reader = new StreamReader(stream)) return Prepare(source, folder, reader.ReadToEnd().Trim());
+            }
         }
 
-        internal static string Prepare(string source, string folder) {
+        internal static string Prepare(string source, string folder, string expectedDigest) {
             // Explorer can retain a loaded module. The uninstaller cleans up these copies.
             byte[] contents = File.ReadAllBytes(source);
             using (var sha = SHA256.Create()) {
                 string digest = HashText(sha.ComputeHash(contents));
+                if (!String.Equals(digest, expectedDigest, StringComparison.OrdinalIgnoreCase)) {
+                    throw new IOException("TDock.exe 与 TDockNative.dll 不匹配，请从同一个 ZIP 完整解压。");
+                }
                 folder = Path.GetFullPath(folder);
                 Directory.CreateDirectory(folder);
                 string path = Path.Combine(folder, "TDockNative-" + digest + ".dll");

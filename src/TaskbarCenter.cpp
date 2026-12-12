@@ -527,8 +527,9 @@ bool Advance(HWND taskList, double now, bool canMove) {
     }
     g_updating = false;
     if (g_state != State::Off) {
-        const bool centeredWithEvents = g_state == State::Centered && g_layoutHook && g_boundsHook;
-        SetLayoutInterval(taskList, centeredWithEvents ? kIdleLayoutInterval : kLayoutRetryInterval);
+        // A full row can stay full for hours. Events still request immediate measurement.
+        const bool settled = g_state == State::Centered || g_state == State::NoSpace;
+        SetLayoutInterval(taskList, settled && g_layoutHook && g_boundsHook ? kIdleLayoutInterval : kLayoutRetryInterval);
     }
     return moved;
 }

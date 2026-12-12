@@ -35,6 +35,15 @@ try {
         }
     }
     $packageFiles = $packageNames | ForEach-Object { Join-Path $stage $_ }
+    # Check the actual pair in staging, including mixed builds with the same public version.
+    $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes((Join-Path $stage 'TDock.exe')))
+    $stream = $assembly.GetManifestResourceStream('TDock.NativeSHA256')
+    if (!$stream) { throw 'Missing native build fingerprint. Run Build-TDock.ps1 before packaging.' }
+    $reader = [IO.StreamReader]::new($stream)
+    try { $expectedNative = $reader.ReadToEnd().Trim() } finally { $reader.Dispose() }
+    if ((Get-FileHash -LiteralPath (Join-Path $stage 'TDockNative.dll') -Algorithm SHA256).Hash -ne $expectedNative) {
+        throw 'TDockNative.dll does not match TDock.exe. Run Build-TDock.ps1 before packaging.'
+    }
     $fileList = Join-Path $stage 'PackageFiles.txt'
     $digests = foreach ($file in $packageFiles) { (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash }
     @($bundle) + $digests | Set-Content -LiteralPath $fileList -Encoding Ascii

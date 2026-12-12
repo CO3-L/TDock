@@ -42,12 +42,13 @@ namespace TDock {
         private const int AnimateFlag = 0x10000;
         private const int CenterFlag = 0x20000;
         private const ulong NativeActive = 0x54440001;
-        private const ulong BackendVersion = 0x5444010F;
+        internal const uint BackendVersion = 0x54440110;
         private const ulong NativeStopped = 0x54440002;
         private const ulong NativeUnsupported = 0x54440003;
         private const ulong NativeStartFailed = 0x54440004;
         private const ulong NativeBusy = 0x54440005;
         private const ulong NativeStopFailed = 0x54440006;
+        private const ulong NativeLayoutUnsupported = 0x54440007;
         private const uint SendFlags = 0x0001 | 0x0002 | 0x0020;
         private const int CallWndProc = 4;
         private const uint LoadLibrarySearchDllLoadDir = 0x00000100;
@@ -72,8 +73,6 @@ namespace TDock {
         }
 
         internal EffectResult Sync(bool animate, bool center, int duration) {
-            bool enabled = animate || center;
-            int settings = duration | (animate ? AnimateFlag : 0) | (center ? CenterFlag : 0);
             if (!IsSupportedWindows()) {
                 return new EffectResult(EffectState.Unsupported, "此版本支持 Windows 10 22H2 x64。");
             }
@@ -81,8 +80,14 @@ namespace TDock {
                 return new EffectResult(EffectState.Error, "无法初始化 TDock 与任务栏的通信。");
             }
 
-            IntPtr taskList = FindTaskList();
+            return SyncTaskList(FindTaskList(), animate, center, duration);
+        }
+
+        internal EffectResult SyncTaskList(IntPtr taskList, bool animate, bool center, int duration) {
+            bool enabled = animate || center;
+            int settings = duration | (animate ? AnimateFlag : 0) | (center ? CenterFlag : 0);
             if (taskList == IntPtr.Zero) {
+                appliedTaskList = IntPtr.Zero;
                 return enabled
                     ? new EffectResult(EffectState.Waiting, "正在等待主屏原生任务栏。")
                     : new EffectResult(EffectState.Off, "已停用");
@@ -136,6 +141,8 @@ namespace TDock {
             }
 
             if (appliedTaskList != taskList || appliedSettings != settings) {
+                // A timed-out change can still complete. Only cache a confirmed configuration.
+                appliedTaskList = IntPtr.Zero;
                 ulong applied;
                 if (!Send(taskList, controlMessage, ConfigureCommand, settings, out applied) || applied == NativeBusy) {
                     return new EffectResult(EffectState.Waiting, "正在等待任务栏更新。", layout);
@@ -190,6 +197,9 @@ namespace TDock {
 
                 if (!delivered) return new EffectResult(EffectState.Waiting, "任务栏尚未确认启用，正在重试。");
                 ulong error = unchecked((ulong)GetProp(taskList, StartErrorProperty).ToInt64());
+                if (error == NativeLayoutUnsupported) {
+                    return new EffectResult(EffectState.Unsupported, "请将 Windows 经典任务栏放在主屏底部。");
+                }
                 if (error == NativeStopFailed) {
                     failedStopProcess = pid;
                     return new EffectResult(EffectState.Error, "部分绘制连接将在 Explorer 重启后清除。");
@@ -220,10 +230,10 @@ namespace TDock {
 
         private static EffectResult Failure(ulong error, bool center, bool animate, CenterState layout) {
             string message = error == NativeUnsupported
-                ? "此 Explorer 版本或任务栏位置尚未适配。"
+                ? "当前 Explorer 版本不支持动画。"
                 : "任务栏未能应用 TDock 设置。";
             return new EffectResult(error == NativeUnsupported ? EffectState.Unsupported : EffectState.Error,
-                                    message, center ? layout : CenterState.Off, center && animate);
+                                    message, center ? layout : CenterState.Off, animate && (center || error == NativeUnsupported));
         }
 
         private EffectResult Stop(IntPtr taskList, uint message) {

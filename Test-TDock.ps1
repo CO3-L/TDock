@@ -1,0 +1,37 @@
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+$build = Join-Path $PSScriptRoot 'build'
+$cmake = (Select-String -LiteralPath (Join-Path $build 'CMakeCache.txt') -Pattern '^CMAKE_COMMAND:INTERNAL=(.*)$').Matches[0].Groups[1].Value
+& $cmake --build $build --config Release --target TDockResamplingTest
+if ($LASTEXITCODE) { throw 'Native test build failed.' }
+& (Join-Path $build 'Release\TDockResamplingTest.exe')
+if ($LASTEXITCODE) { throw 'Native resampling test failed.' }
+
+$compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$source = Join-Path $PSScriptRoot 'src'
+$inputs = @('TDock.cs','TrayPanel.cs','TrayPanelEdge.cs','TrayMenuTheme.cs','NativeEffects.cs','RuntimeLibrary.cs','Preferences.cs','StartupShortcut.cs','ControllerWindow.cs') | ForEach-Object { Join-Path $source $_ }
+$manifest = Join-Path $source 'TDock.manifest'
+$version = ([version]([xml](Get-Content -LiteralPath $manifest -Raw)).assembly.assemblyIdentity.version).ToString(3)
+$zip = Join-Path $PSScriptRoot "dist\TDock-$version-win10-x64.zip"
+$digest = ((Get-Content -LiteralPath "$zip.sha256" -Raw).Trim() -split '\s+')[0]
+if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $digest) { throw 'Incorrect ZIP digest.' }
+
+$run = Join-Path $build ('tests-' + [Guid]::NewGuid().ToString('N'))
+$pkg = Join-Path $run 'package'
+New-Item -Path $run -ItemType Directory | Out-Null
+try {
+    Expand-Archive -LiteralPath $zip -DestinationPath $pkg
+    $expected = @('README.md','TDock.exe','TDockNative.dll','TDock-Uninstall.exe','MinHook-LICENSE.txt')
+    if (Compare-Object $expected @((Get-ChildItem -LiteralPath $pkg -Force).Name)) { throw 'Unexpected package contents.' }
+    $runner = Join-Path $run 'Regression.exe'
+    & $compiler /nologo /codepage:65001 /platform:x64 /main:TDock.Regression "/win32manifest:$manifest" "/out:$runner" /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:Microsoft.CSharp.dll @inputs (Join-Path $PSScriptRoot 'tests\Regression.cs')
+    if ($LASTEXITCODE) { throw 'Regression tests failed to compile.' }
+    & $runner $pkg $run
+    if ($LASTEXITCODE) { throw 'Regression tests failed.' }
+} finally {
+    if ((Split-Path -Parent $run) -eq $build -and (Split-Path -Leaf $run) -match '^tests-[0-9a-f]{32}$') {
+        Remove-Item -LiteralPath $run -Recurse -Force
+    }
+}

@@ -2,6 +2,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#define STRICT_TYPED_ITEMIDS
 #include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
@@ -13,6 +14,7 @@
 #include <wincodec.h>
 #include <MinHook.h>
 #include "TaskbarCenter.h"
+#include "Resampling.h"
 #ifdef _MSC_VER
 #include <intrin.h>
 #define TDOCK_RETURN_ADDRESS() _ReturnAddress()
@@ -54,13 +56,14 @@ constexpr WPARAM kQueryCenter = 5;
 constexpr unsigned kDurationMask = 0xffff;
 constexpr unsigned kAnimate = 0x10000;
 constexpr unsigned kCenter = 0x20000;
-constexpr LRESULT kBackendVersion = 0x5444010F;
+constexpr LRESULT kBackendVersion = 0x54440110;
 constexpr LRESULT kActive = 0x54440001;
 constexpr LRESULT kStopped = 0x54440002;
 constexpr LRESULT kUnsupported = 0x54440003;
 constexpr LRESULT kStartFailed = 0x54440004;
 constexpr LRESULT kBusy = 0x54440005;
 constexpr LRESULT kStopFailed = 0x54440006;
+constexpr LRESULT kLayoutUnsupported = 0x54440007;
 
 HANDLE g_controllerMutex = nullptr;
 bool g_hooksPrepared = false;
@@ -278,6 +281,7 @@ struct ClickBounce {
 };
 
 struct Animation {
+    TDock::WeightCache weights;
     double cursorX = 0;
     double intensity = 0;
     double transitionStart = 0;
@@ -650,35 +654,10 @@ Raster CaptureIcon(IImageList* list, int index, int width, int height) {
     return IsRectEmpty(&ink) ? Raster{} : std::move(result);
 }
 
-// Integrate the source pixels covered by each destination pixel when shrinking.
-// For upscaling a small icon, use a four-sample cubic kernel in each direction.
-using Weights = std::vector<std::vector<std::pair<int, double>>>;
-Weights ResamplingWeights(int source, int destination) {
-    Weights weights(destination);
-    const double ratio = static_cast<double>(source) / destination;
-    for (int i = 0; i < destination; ++i) {
-        if (ratio >= 1) {
-            double left = i * ratio, right = (i + 1) * ratio;
-            for (int p = static_cast<int>(left); p < right && p < source; ++p) {
-                double weight = (std::min(right, p+1.0) - std::max(left, static_cast<double>(p))) / ratio;
-                if (weight > 0) weights[i].emplace_back(p, weight);
-            }
-        } else {
-            double position = (i + 0.5) * ratio - 0.5;
-            int start = static_cast<int>(std::floor(position));
-            for (int p = start-1; p <= start+2; ++p) {
-                double x = std::abs(position-p);
-                double weight = x <= 1 ? (1.5*x-2.5)*x*x+1 : x < 2 ? ((-0.5*x+2.5)*x-4)*x+2 : 0;
-                weights[i].emplace_back(std::clamp(p, 0, source-1), weight);
-            }
-        }
-    }
-    return weights;
-}
-
 void Resample(const Raster& source, Pixel* output, int stride, int width, int height) {
-    auto horizontal = ResamplingWeights(source.width, width);
-    auto vertical = ResamplingWeights(source.height, height);
+    auto& weights = AnimationState().weights;
+    const auto& horizontal = weights.Get(source.width, width);
+    const auto& vertical = weights.Get(source.height, height);
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
             double blue = 0, green = 0, red = 0, alpha = 0;
@@ -1970,7 +1949,7 @@ LRESULT ConfigureEffects(HWND window, WPARAM settings) {
 LRESULT EnableEffects(HWND window, WPARAM settings) {
     if (g_taskList.load() == window) return kActive;
     if (g_taskList.load()) return kBusy;
-    if (!IsSupportedWindows() || !IsBottomTaskList(window)) return kUnsupported;
+    if (!IsSupportedWindows() || !IsBottomTaskList(window)) return kLayoutUnsupported;
     g_frameMessage = RegisterWindowMessageW(L"TDock.Native.Frame.v2");
     if (!g_frameMessage) return kStartFailed;
 

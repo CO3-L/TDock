@@ -9,8 +9,8 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("TDock")]
 [assembly: System.Reflection.AssemblyProduct("TDock")]
 [assembly: System.Reflection.AssemblyDescription("Windows 10 原生任务栏动画与居中")]
-[assembly: System.Reflection.AssemblyVersion("0.1.21.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.1.21.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
 
 namespace TDock {
     internal sealed class TrayApplication : ApplicationContext {
@@ -36,6 +36,8 @@ namespace TDock {
         private bool centerChangePending;
         private string pendingCenterMessage;
         private string centerSaveIssue = "";
+        private string animationIssue = "";
+        private bool animationUnavailable;
         private string panelStatus = "";
         private string centerStatusText = "";
         private string centerStatusDetails = "";
@@ -48,7 +50,9 @@ namespace TDock {
             tray = new NotifyIcon { Icon = icon };
             tray.MouseClick += (sender, args) => {
                 if (!closing && (args.Button == MouseButtons.Left || args.Button == MouseButtons.Right)) {
-                    EnsurePanel().ShowAt(Cursor.Position);
+                    EnsurePanel();
+                    RefreshStartup();
+                    panel.ShowAt(Cursor.Position);
                 }
             };
             refresh.Tick += (sender, args) => {
@@ -85,6 +89,7 @@ namespace TDock {
 
             panel = new TrayPanel(duration, supported);
             panel.AnimationSwitch.Click += (sender, args) => {
+                animationIssue = "";
                 requested = panel.AnimationSwitch.Checked;
                 SaveSetting(() => Preferences.EffectsEnabled = requested, "动画开关仅在本次运行生效。");
                 RefreshEffects();
@@ -93,7 +98,7 @@ namespace TDock {
                 centerRequested = panel.CenterSwitch.Checked;
                 ++centerChange;
                 centerChangePending = true;
-                centerSaveIssue = TrySaveSetting(() => Preferences.CenterTaskbar = centerRequested, "居中开关仅在本次运行生效。");
+                centerSaveIssue = TrySetting(() => Preferences.CenterTaskbar = centerRequested, "居中开关仅在本次运行生效。");
                 if (centerRequested) {
                     WaitForCenter(WaitingForLayout);
                     refresh.Interval = FirstCenterCheck;
@@ -103,8 +108,14 @@ namespace TDock {
                 RefreshEffects();
             };
             panel.StartupSwitch.Click += (sender, args) => {
-                SaveSetting(() => StartupShortcut.Enabled = panel.StartupSwitch.Checked, "无法保存登录自启设置。");
-                panel.StartupSwitch.Checked = StartupShortcut.Enabled;
+                string executable = Application.ExecutablePath;
+                SaveSetting(() => StartupShortcut.SetEnabled(StartupShortcut.ShortcutPath, executable,
+                    panel.StartupSwitch.Checked, previous => MessageBox.Show(
+                        "当前自启的是另一份 TDock。" + Environment.NewLine + previous +
+                        Environment.NewLine + Environment.NewLine + "改为启动这份程序吗？" + Environment.NewLine + executable,
+                        "切换 TDock 开机自启", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                        MessageBoxDefaultButton.Button2) == DialogResult.Yes), "无法修改开机自启。请检查启动文件夹中的 TDock.lnk。");
+                RefreshStartup();
             };
             panel.Duration.Committed += (sender, args) => SetDuration(panel.Duration.Milliseconds);
             panel.ExitButton.Click += (sender, args) => RequestExit();
@@ -112,6 +123,14 @@ namespace TDock {
             panel.SetStatus(panelStatus);
             panel.SetCenterStatus(centerStatusText, centerStatusDetails);
             return panel;
+        }
+
+        private void RefreshStartup() {
+            string target = null;
+            string error = TrySetting(() => target = StartupShortcut.Target(StartupShortcut.ShortcutPath), "无法读取");
+            bool current = StartupShortcut.IsCurrent(target, Application.ExecutablePath);
+            panel.StartupSwitch.Checked = current;
+            panel.StartupSwitch.AccessibleDescription = target ?? error;
         }
 
         private void SetDuration(int value) {
@@ -123,17 +142,25 @@ namespace TDock {
 
         private void UpdateChecks() {
             if (panel == null) return;
+            panel.AnimationSwitch.Enabled = supported && !animationUnavailable;
             panel.AnimationSwitch.Checked = requested;
             panel.CenterSwitch.Checked = centerRequested;
         }
 
         private void ShowResult(EffectResult result, bool attemptedCenter) {
+            // An unsupported build is a capability limit, not a recurring error banner.
+            bool unavailable = result.AnimationFailed && result.State == EffectState.Unsupported;
+            if (result.AnimationFailed || result.State == EffectState.On) {
+                animationUnavailable = unavailable;
+                animationIssue = result.AnimationFailed && !unavailable ? result.Message : "";
+                UpdateChecks();
+            }
             string issue = "";
             string centerStatus = "";
             bool waitingForCenter = false;
             if (result.State == EffectState.Unsupported || result.State == EffectState.Conflict ||
                 result.State == EffectState.Error) {
-                issue = result.Message;
+                issue = unavailable ? "" : result.Message;
                 if ((attemptedCenter || centerChangePending) && !result.AnimationFailed) {
                     centerStatus = result.State == EffectState.Unsupported ? "布局不支持" :
                         result.State == EffectState.Conflict ? "存在冲突" :
@@ -159,10 +186,13 @@ namespace TDock {
                 centerChangePending = false;
                 FinishCenterStatus(centerStatus, centerStatus.Length == 0 ? "" : issue);
             }
-            panelStatus = waitingForCenter || centerStatus.Length != 0 ? "" : issue;
+            panelStatus = waitingForCenter ? "" : issue;
+            if (animationIssue.Length != 0 && panelStatus != animationIssue) {
+                panelStatus = animationIssue + (panelStatus.Length == 0 ? "" : Environment.NewLine + panelStatus);
+            }
             if (panel != null) panel.SetStatus(panelStatus);
 
-            if (issue.Length != 0) {
+            if (issue.Length != 0 || animationIssue.Length != 0) {
                 tray.Text = "TDock · 打开托盘菜单查看状态";
             } else if (result.Center == CenterState.Centered) {
                 tray.Text = result.State == EffectState.On ? "TDock · 动画与居中已启用" : "TDock · 任务栏已居中";
@@ -200,12 +230,12 @@ namespace TDock {
         }
 
         private void SaveSetting(Action save, string failure) {
-            panel.SetSaveStatus(TrySaveSetting(save, failure));
+            panel.SetSaveStatus(TrySetting(save, failure));
         }
 
-        private static string TrySaveSetting(Action save, string failure) {
+        private static string TrySetting(Action action, string failure) {
             try {
-                save();
+                action();
                 return "";
             } catch (Exception error) {
                 if (!(error is IOException || error is UnauthorizedAccessException ||
@@ -244,6 +274,7 @@ namespace TDock {
                         requested = false;
                         if (!result.AnimationFailed) centerRequested = false;
                         UpdateChecks();
+                        // Reconcile centering, or detach if neither effect remains enabled.
                         if (result.AnimationFailed) refreshQueued = true;
                     }
                     refresh.Enabled = requested || centerRequested || result.State == EffectState.Waiting;
