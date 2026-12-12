@@ -37,7 +37,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Native compilation failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'Could not stage the native library.' }
 
 $source = Join-Path $PSScriptRoot 'src'
-$sources = @('TDock.cs','TrayPanel.cs','TrayPanelEdge.cs','TrayMenuTheme.cs','NativeEffects.cs','RuntimeLibrary.cs','Preferences.cs','StartupShortcut.cs','ControllerWindow.cs') | ForEach-Object { Join-Path $source $_ }
+$sources = @('TDock.cs','TrayPanel.cs','TrayPanelEdge.cs','TrayMenuTheme.cs','NativeEffects.cs','ExplorerSymbols.cs','RuntimeLibrary.cs','Preferences.cs','StartupShortcut.cs','ControllerWindow.cs') | ForEach-Object { Join-Path $source $_ }
 $manifest = Join-Path $source 'TDock.manifest'
 $icon = Join-Path $PSScriptRoot 'assets\TDock.ico'
 $nativeHash = Join-Path $build 'TDockNative.sha256'

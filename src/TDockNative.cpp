@@ -15,6 +15,7 @@
 #include <MinHook.h>
 #include "TaskbarCenter.h"
 #include "Resampling.h"
+#include "ExplorerResolver.h"
 #ifdef _MSC_VER
 #include <intrin.h>
 #define TDOCK_RETURN_ADDRESS() _ReturnAddress()
@@ -56,7 +57,7 @@ constexpr WPARAM kQueryCenter = 5;
 constexpr unsigned kDurationMask = 0xffff;
 constexpr unsigned kAnimate = 0x10000;
 constexpr unsigned kCenter = 0x20000;
-constexpr LRESULT kBackendVersion = 0x54440110;
+constexpr LRESULT kBackendVersion = 0x54440111;
 constexpr LRESULT kActive = 0x54440001;
 constexpr LRESULT kStopped = 0x54440002;
 constexpr LRESULT kUnsupported = 0x54440003;
@@ -149,6 +150,7 @@ constexpr int kRadius = 100;
 UINT g_frameMessage;
 std::atomic<int> g_clickDuration{kDefaultClickDuration};
 std::atomic<bool> g_framePending{false};
+bool g_hasButtonBoundsLayout = false;
 
 struct Pixel {
     uint8_t blue, green, red, alpha;
@@ -1367,7 +1369,7 @@ void DrawButtonHook(void* self, HDC dc, const void* renderInfo) {
     alignas(16) std::array<unsigned char, kButtonRenderInfoSize> paintInfo;
     if (g_paintWindow && !g_stopping.load(std::memory_order_relaxed)) {
         g_buttonPaint = {dc};
-        if (renderInfo) {
+        if (g_hasButtonBoundsLayout && renderInfo) {
             // This BUTTONRENDERINFO starts with a 32-bit mode followed by a RECT.
             const auto* bytes = static_cast<const unsigned char*>(renderInfo);
             std::memcpy(&g_buttonPaint.bounds, bytes + sizeof(DWORD), sizeof(RECT));
@@ -1578,7 +1580,7 @@ LRESULT CALLBACK TaskListSubclass(HWND window, UINT message, WPARAM wParam, LPAR
             UpdateHoverFromCursor(window, now);
             RequestFrame(window, now);
         } else if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) {
-            TrackButtonPress(window, {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
+            if (g_hasButtonBoundsLayout) TrackButtonPress(window, {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
         } else if (message == WM_LBUTTONUP) {
             ReleaseButtonPress(window, {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
         } else if (message == WM_CAPTURECHANGED || message == WM_CANCELMODE) {
@@ -1635,83 +1637,6 @@ HWND WINAPI CreateWindowHook(DWORD exStyle, LPCWSTR className, LPCWSTR title, DW
         SetLastError(lastError);
     }
     return window;
-}
-
-struct ExplorerBuild {
-    GUID pdb;
-    DWORD imageSize;
-    DWORD taskButtonVtable;
-    DWORD taskGroupVtable;
-    DWORD overlayDrawEntry;
-};
-
-constexpr ExplorerBuild kKnownExplorerBuilds[] = {
-    // Explorer component 19041.7802, Windows 10 KB5126657.
-    {{0xec4c6ac6, 0xd86e, 0xfce1, {0x95, 0x7e, 0x20, 0x81, 0x39, 0x6e, 0x1a, 0xe4}},
-     0x5c9000, 0x36df78, 0x36dd88, 0x2af094},
-    // Explorer component 19041.7844, Windows 10 KB5131096.
-    {{0x42960a6a, 0xc0d6, 0xa6f4, {0x47, 0xcd, 0x2f, 0x10, 0xb5, 0x74, 0x80, 0xaf}},
-     0x5ca000, 0x36ef78, 0x36ed88, 0x2af394},
-};
-
-const ExplorerBuild* FindKnownExplorerBuild(const void* module) {
-    if (!module) return nullptr;
-    const auto* image = static_cast<const unsigned char*>(module);
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) return nullptr;
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + dos->e_lfanew);
-    const auto& header = nt->OptionalHeader;
-    if (nt->Signature != IMAGE_NT_SIGNATURE || header.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
-        header.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_DEBUG) return nullptr;
-
-    const auto& directory = header.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
-    if (!directory.VirtualAddress || directory.VirtualAddress >= header.SizeOfImage ||
-        directory.Size > header.SizeOfImage - directory.VirtualAddress) return nullptr;
-    const auto* entries = reinterpret_cast<const IMAGE_DEBUG_DIRECTORY*>(image + directory.VirtualAddress);
-    constexpr DWORD kRsds = 0x53445352;
-    struct CodeViewId { DWORD signature; GUID guid; DWORD age; };
-    static_assert(sizeof(CodeViewId) == 24);
-    for (size_t i = 0; i < directory.Size / sizeof(*entries); ++i) {
-        const auto& entry = entries[i];
-        if (entry.Type != IMAGE_DEBUG_TYPE_CODEVIEW || !entry.AddressOfRawData ||
-            entry.AddressOfRawData >= header.SizeOfImage || entry.SizeOfData < sizeof(CodeViewId) ||
-            entry.SizeOfData > header.SizeOfImage - entry.AddressOfRawData) continue;
-        CodeViewId id{};
-        std::memcpy(&id, image + entry.AddressOfRawData, sizeof(id));
-        if (id.signature != kRsds || id.age != 1) continue;
-        for (const auto& build : kKnownExplorerBuilds) {
-            if (header.SizeOfImage == build.imageSize && IsEqualGUID(id.guid, build.pdb)) return &build;
-        }
-    }
-    return nullptr;
-}
-
-void* ResolveKnownExplorerMethods(void* module, const ExplorerBuild& build) {
-    // The two verified binaries share these code RVAs and the button render layout.
-    auto* image = static_cast<unsigned char*>(module);
-    auto* draw = image + 0x480f0;        // CTaskBtnGroup::_DrawRegularButton
-    auto* render = image + 0x46b80;      // ITaskBtnGroup::Render
-    auto* group = image + 0x9d160;       // ITaskBtnGroup::GetGroup
-    auto* appId = image + 0x9ce30;       // ITaskGroup::GetAppID
-    auto* shortcut = image + 0x9cd90;    // ITaskGroup::GetShortcutIDList
-    constexpr unsigned char kDrawPrologue[] = {
-        0x48, 0x89, 0x5c, 0x24, 0x20, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57,
-    };
-    const auto* buttonMethods = reinterpret_cast<void* const*>(image + build.taskButtonVtable);
-    const auto* groupMethods = reinterpret_cast<void* const*>(image + build.taskGroupVtable);
-    if (std::memcmp(draw, kDrawPrologue, sizeof(kDrawPrologue)) != 0 ||
-        buttonMethods[6] != group || buttonMethods[21] != render ||
-        groupMethods[19] != appId || groupMethods[29] != shortcut) return nullptr;
-
-    g_renderEntry = render;
-    g_groupEntry = group;
-    g_appIdEntry = appId;
-    g_shortcutEntry = shortcut;
-    constexpr unsigned char kOverlayPrologue[] = {0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x10};
-    auto* overlay = image + build.overlayDrawEntry;
-    if (std::memcmp(overlay, kOverlayPrologue, sizeof(kOverlayPrologue)) == 0) g_overlayDrawEntry = overlay;
-    g_notificationBadgeCaller = image + 0x4a060;  // Instruction after the taskbar badge blend call.
-    return draw;
 }
 
 void* FindImageListDraw() {
@@ -1787,29 +1712,12 @@ HRESULT CanAnimateTaskHook(void* self, int type) {
     return g_canAnimateTaskOriginal(self, type);
 }
 
-void PrepareButtonCloseHook(unsigned char* image) {
-    auto* entry = image + 0x6bb00;  // CTaskListWnd::CanAnimate
-    auto* call = image + 0x6b602;   // CTaskBtnGroup::RemoveTaskItem
-    constexpr unsigned char kEntry[] = {0x48, 0x8b, 0x89, 0x98, 0x04, 0x00, 0x00, 0x48, 0x85, 0xc9};
-    constexpr unsigned char kCall[] = {
-        0x8d, 0x56, 0x13, 0x48, 0x8b, 0x4b, 0x18, 0x48, 0x83, 0xc1, 0x38, 0xe8, 0xee, 0x04, 0, 0,
-        0x44, 0x8d, 0x76, 0x01, 0x85, 0xc0, 0x0f, 0x85
-    };
-    if (std::memcmp(entry, kEntry, sizeof(kEntry)) != 0 || std::memcmp(call, kCall, sizeof(kCall)) != 0) return;
-    if (CreateHook(entry, CanAnimateTaskHook, g_canAnimateTaskOriginal)) {
-        g_closeItemCaller = call + 16;
-        g_buttonCloseEntry = entry;
-    }
-}
-
 LRESULT PrepareHooks() {
     if (g_hooksPrepared) return kActive;
 
     HMODULE explorer = GetModuleHandleW(nullptr);
-    const auto* build = FindKnownExplorerBuild(explorer);
-    if (!build) return kUnsupported;
-    void* buttonDraw = ResolveKnownExplorerMethods(explorer, *build);
-    if (!buttonDraw) return kUnsupported;
+    TDock::ResolvedExplorerMethods resolved{};
+    if (!TDock::ResolveExplorerMethods(explorer, resolved) || !resolved.drawButton) return kUnsupported;
     void* imageDraw = FindImageListDraw();
     if (!imageDraw) return kStartFailed;
 
@@ -1817,11 +1725,27 @@ LRESULT PrepareHooks() {
     IconPaintCache();
 
     if (MH_Initialize() != MH_OK) return kStartFailed;
-    if (!CreateHook(buttonDraw, DrawButtonHook, g_drawButtonOriginal) ||
+    if (!CreateHook(resolved.drawButton, DrawButtonHook, g_drawButtonOriginal) ||
         !CreateHook(imageDraw, ImageListDrawHook, g_imageListDrawOriginal) ||
         !CreateHook(reinterpret_cast<void*>(CreateWindowExW), CreateWindowHook, g_createWindowOriginal)) {
         MH_Uninitialize();  // No callbacks have run.
         return kStartFailed;
+    }
+
+    g_hasButtonBoundsLayout = resolved.hasButtonBoundsLayout;
+    g_renderEntry = resolved.render;
+    g_groupEntry = resolved.getGroup;
+    g_appIdEntry = resolved.getAppId;
+    g_shortcutEntry = resolved.getShortcut;
+    g_overlayDrawEntry = resolved.overlayDraw;
+    g_notificationBadgeCaller = resolved.notificationBadgeCaller;
+
+    if (resolved.fromKnownBuild) {
+        Log(L"Using verified local Explorer taskbar drawing entries.");
+    } else if (g_hasButtonBoundsLayout) {
+        Log(L"Using verified symbol-resolved Explorer taskbar drawing entries.");
+    } else {
+        Log(L"Using symbol-resolved Explorer taskbar drawing entries with centered magnification.");
     }
 
     if (!CreateHook(g_renderEntry, RenderHook, g_renderOriginal)) {
@@ -1833,10 +1757,15 @@ LRESULT PrepareHooks() {
         auto blend = gdi ? GetProcAddress(gdi, "GdiAlphaBlend") : nullptr;
         CreateHook(reinterpret_cast<void*>(blend), NotificationBadgeBlendHook, g_badgeBlendOriginal);
     }
-    if (!CreateHook(reinterpret_cast<void*>(SetWindowPos), SetWindowPosHook, g_setWindowPosOriginal)) {
+    if (g_hasButtonBoundsLayout &&
+        !CreateHook(reinterpret_cast<void*>(SetWindowPos), SetWindowPosHook, g_setWindowPosOriginal)) {
         Log(L"Using preview window messages for bounce layer ordering.");
     }
-    PrepareButtonCloseHook(reinterpret_cast<unsigned char*>(explorer));
+    if (resolved.canAnimate && resolved.closeItemCaller &&
+        CreateHook(resolved.canAnimate, CanAnimateTaskHook, g_canAnimateTaskOriginal)) {
+        g_closeItemCaller = resolved.closeItemCaller;
+        g_buttonCloseEntry = resolved.canAnimate;
+    }
     g_hooksPrepared = true;
     return kActive;
 }
@@ -1903,9 +1832,12 @@ LRESULT StartAnimation(HWND window) {
     const LRESULT prepared = TryPrepareHooks();
     if (prepared != kActive) return prepared;
     if (!SetHooksEnabled(true)) return SetHooksEnabled(false) ? kStartFailed : kStopFailed;
+    if (TaskbarCenter::Status() != TaskbarCenter::State::Off && !g_buttonCloseEnabled && !SetButtonCloseEnabled(true)) {
+        Log(L"Using Explorer's default task button removal animation.");
+    }
 
-    g_onTaskbarThread = true;
-    EnumThreadWindows(GetCurrentThreadId(), SubclassThumbnails, TRUE);
+    g_onTaskbarThread = g_hasButtonBoundsLayout;
+    if (g_onTaskbarThread) EnumThreadWindows(GetCurrentThreadId(), SubclassThumbnails, TRUE);
     StartArtWorker();
     g_stopping.store(false);
     InvalidateRect(window, nullptr, TRUE);
@@ -1976,6 +1908,10 @@ LRESULT EnableEffects(HWND window, WPARAM settings) {
 
 extern "C" __declspec(dllexport) DWORD WINAPI TDockBackendVersion() {
     return static_cast<DWORD>(kBackendVersion);
+}
+
+extern "C" __declspec(dllexport) BOOL WINAPI TDockHasKnownExplorerBuild(const GUID* pdb, DWORD age, DWORD imageSize) {
+    return pdb && TDock::HasKnownExplorerBuild(*pdb, age, imageSize) ? TRUE : FALSE;
 }
 
 extern "C" __declspec(dllexport) LRESULT CALLBACK TDockTaskbarHook(int code, WPARAM wParam, LPARAM lParam) {

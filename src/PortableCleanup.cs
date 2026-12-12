@@ -20,6 +20,12 @@ namespace TDock {
         private static readonly Regex CacheFile = new Regex(
             @"\A(?:TDockNative-[0-9A-F]{64}\.dll|[0-9A-F]{32}\.tmp)\z",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly Regex SymbolCacheFile = new Regex(
+            @"\A(?:[0-9A-F]{32}-[0-9A-F]+\.sym|[0-9A-F]{32}\.tmp)\z",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly Regex SymbolTempDirectory = new Regex(
+            @"\Atmp-[0-9A-F]{32}\z",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         private readonly string packageDirectory;
         private readonly string shortcut;
@@ -94,7 +100,11 @@ namespace TDock {
         internal static string[] RemoveRuntime(string appData, IDictionary<string, string> recorded = null) {
             string dataDirectory = Path.Combine(appData, "TDock");
             string runtime = Path.Combine(dataDirectory, "Runtime");
-            if (!Directory.Exists(runtime)) return new string[0];
+            if (recorded == null) RemoveSymbols(dataDirectory);
+            if (!Directory.Exists(runtime)) {
+                RemoveEmptyDirectory(dataDirectory);
+                return new string[0];
+            }
             if (IsLink(dataDirectory) || IsLink(runtime)) {
                 throw new IOException("运行缓存目录指向其他位置，请确认目录后手动清理：" + Environment.NewLine + runtime);
             }
@@ -118,6 +128,32 @@ namespace TDock {
             RemoveEmptyDirectory(runtime);
             RemoveEmptyDirectory(dataDirectory);
             return retained.ToArray();
+        }
+
+        private static void RemoveSymbols(string dataDirectory) {
+            string symbols = Path.Combine(dataDirectory, "Symbols");
+            if (!Directory.Exists(symbols)) return;
+            if (IsLink(dataDirectory) || IsLink(symbols)) return;
+
+            foreach (string file in Directory.EnumerateFiles(symbols)) {
+                string name = Path.GetFileName(file);
+                if (!SymbolCacheFile.IsMatch(name)) continue;
+                try {
+                    if (!IsLink(file)) File.Delete(file);
+                } catch (IOException) {
+                } catch (UnauthorizedAccessException) {
+                }
+            }
+            foreach (string dir in Directory.EnumerateDirectories(symbols)) {
+                string name = Path.GetFileName(dir);
+                if (!SymbolTempDirectory.IsMatch(name)) continue;
+                try {
+                    if (!IsLink(dir)) Directory.Delete(dir, true);
+                } catch (IOException) {
+                } catch (UnauthorizedAccessException) {
+                }
+            }
+            RemoveEmptyDirectory(symbols);
         }
 
         internal static string CacheStamp(string file) {

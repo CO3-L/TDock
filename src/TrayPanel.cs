@@ -18,16 +18,17 @@ namespace TDock {
         internal readonly TraySwitch CenterSwitch;
         internal readonly TraySwitch StartupSwitch;
         internal readonly DurationSlider Duration;
-        internal readonly Button ExitButton;
+        internal readonly TrayActionButton ExitButton;
 
         private readonly TableLayoutPanel layout;
         private readonly RoundedTrayCard durationCard;
+        private readonly TrayDivider divider;
         private readonly TrayPanelEdge edge = new TrayPanelEdge();
         private readonly ToolTip centerDetails = new ToolTip();
         private readonly Label readout;
         private readonly Label minimum;
         private readonly Label maximum;
-        private readonly LinkLabel resetDuration;
+        private readonly TrayResetPill resetDuration;
         private readonly Label status;
         private readonly Label saveStatus;
         private readonly Font titleFont;
@@ -51,22 +52,24 @@ namespace TDock {
 
             titleFont = new Font(Font.FontFamily, 11, FontStyle.Bold);
             var title = new Label {
-                Text = "TDock  " + typeof(TrayPanel).Assembly.GetName().Version.ToString(3),
-                AutoSize = true, Font = titleFont, Margin = new Padding(8, 1, 8, 9)
+                Text = "TDock",
+                AutoSize = true, Font = titleFont, Margin = new Padding(8, 2, 8, 8)
             };
             AnimationSwitch = new TraySwitch("动画") { Enabled = supported };
             CenterSwitch = new TraySwitch("居中") { Enabled = supported };
             StartupSwitch = new TraySwitch("开机自启") { Enabled = supported };
             Duration = new DurationSlider(duration) { Enabled = supported };
             readout = CreateLabel("", ContentAlignment.MiddleRight);
+            readout.AutoSize = true;
+            readout.MinimumSize = new Size(46, 0);
             minimum = CreateLabel(Seconds(NativeEffects.MinimumDuration), ContentAlignment.MiddleLeft);
             maximum = CreateLabel(Seconds(NativeEffects.MaximumDuration), ContentAlignment.MiddleRight);
-            resetDuration = new LinkLabel {
-                Text = "恢复默认", AccessibleName = "恢复默认弹跳时长 " + Seconds(NativeEffects.DefaultDuration),
-                Dock = DockStyle.Fill, Margin = Padding.Empty, TextAlign = ContentAlignment.MiddleCenter,
-                LinkBehavior = LinkBehavior.HoverUnderline
+            resetDuration = new TrayResetPill("默认") {
+                AccessibleName = "恢复默认弹跳时长 " + Seconds(NativeEffects.DefaultDuration),
+                Anchor = AnchorStyles.Right
             };
-            resetDuration.LinkClicked += (sender, args) =>
+            centerDetails.SetToolTip(resetDuration, "恢复默认弹跳时长 " + Seconds(NativeEffects.DefaultDuration));
+            resetDuration.Click += (sender, args) =>
                 Duration.Value = NativeEffects.DefaultDuration / NativeEffects.DurationStep;
             Duration.ValueChanged += (sender, args) => UpdateDurationReadout();
             UpdateDurationReadout();
@@ -74,36 +77,33 @@ namespace TDock {
             var durationLayout = new TableLayoutPanel {
                 ColumnCount = 3, RowCount = 3, Dock = DockStyle.Fill, Margin = Padding.Empty
             };
-            durationLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33));
-            durationLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34));
-            durationLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33));
-            durationLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
+            durationLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            durationLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            durationLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            durationLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
             durationLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            durationLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 20));
+            durationLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 18));
             durationLayout.Controls.Add(CreateLabel("弹跳时长", ContentAlignment.MiddleLeft), 0, 0);
+            durationLayout.Controls.Add(resetDuration, 1, 0);
             durationLayout.Controls.Add(readout, 2, 0);
             durationLayout.Controls.Add(Duration, 0, 1);
             durationLayout.SetColumnSpan(Duration, 3);
             durationLayout.Controls.Add(minimum, 0, 2);
-            durationLayout.Controls.Add(resetDuration, 1, 2);
-            durationLayout.Controls.Add(maximum, 2, 2);
+            durationLayout.Controls.Add(maximum, 1, 2);
+            durationLayout.SetColumnSpan(maximum, 2);
             durationCard = new RoundedTrayCard {
-                Height = 90, MinimumSize = new Size(0, 90), Dock = DockStyle.Fill,
+                Height = 94, MinimumSize = new Size(0, 94), Dock = DockStyle.Fill,
                 Margin = new Padding(0, 5, 0, 6), Padding = new Padding(10, 8, 10, 7)
             };
             durationCard.Controls.Add(durationLayout);
 
-            ExitButton = new Button {
-                Text = "退出 TDock", TextAlign = ContentAlignment.MiddleLeft, Dock = DockStyle.Fill,
-                Height = 35, MinimumSize = new Size(0, 35), Margin = Padding.Empty,
-                Padding = new Padding(6, 0, 0, 0), FlatStyle = FlatStyle.Flat
-            };
-            ExitButton.FlatAppearance.BorderSize = 0;
+            divider = new TrayDivider();
+            ExitButton = new TrayActionButton("退出 TDock");
 
             status = CreateNote();
             saveStatus = CreateNote();
             layout = new TableLayoutPanel {
-                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 8, Margin = Padding.Empty,
+                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 9, Margin = Padding.Empty,
                 AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 292));
@@ -115,7 +115,8 @@ namespace TDock {
             layout.Controls.Add(StartupSwitch, 0, 4);
             layout.Controls.Add(status, 0, 5);
             layout.Controls.Add(saveStatus, 0, 6);
-            layout.Controls.Add(ExitButton, 0, 7);
+            layout.Controls.Add(divider, 0, 7);
+            layout.Controls.Add(ExitButton, 0, 8);
             Controls.Add(layout);
             UpdateTheme();
         }
@@ -201,17 +202,15 @@ namespace TDock {
             theme = current;
             BackColor = current.Surface;
             ForeColor = current.Text;
-            durationCard.BackColor = current.Field;
-            resetDuration.LinkColor = resetDuration.ActiveLinkColor = current.Text;
+            durationCard.ApplyTheme(current);
+            resetDuration.ApplyTheme(current);
             foreach (Label label in new[] { minimum, maximum, status, saveStatus }) label.ForeColor = current.Muted;
             AnimationSwitch.ApplyTheme(current);
             CenterSwitch.ApplyTheme(current);
             StartupSwitch.ApplyTheme(current);
             Duration.ApplyTheme(current);
-            ExitButton.BackColor = current.Surface;
-            ExitButton.ForeColor = current.Text;
-            ExitButton.FlatAppearance.MouseOverBackColor = current.Hover;
-            ExitButton.FlatAppearance.MouseDownBackColor = current.Hover;
+            divider.ApplyTheme(current);
+            ExitButton.ApplyTheme(current);
             UpdateFrame();
         }
 
@@ -361,19 +360,32 @@ namespace TDock {
         private static extern bool PostMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
 
         private sealed class RoundedTrayCard : Panel {
+            private TrayMenuTheme theme;
+
             internal RoundedTrayCard() {
                 SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             }
 
+            internal void ApplyTheme(TrayMenuTheme current) {
+                theme = current;
+                BackColor = current.Field;
+                Invalidate();
+            }
+
             protected override void OnPaintBackground(PaintEventArgs args) {
-                if (Parent == null || SystemInformation.HighContrast) {
+                if (Parent == null || theme == null || theme.HighContrast) {
                     base.OnPaintBackground(args);
                     return;
                 }
                 args.Graphics.Clear(Parent.BackColor);
                 args.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                using (var path = TrayDrawing.Rounded(ClientRectangle, TrayDrawing.Scale(this, 8)))
-                using (var fill = new SolidBrush(BackColor)) args.Graphics.FillPath(fill, path);
+                var bounds = new RectangleF(0.5f, 0.5f, ClientRectangle.Width - 1f, ClientRectangle.Height - 1f);
+                using (var path = TrayDrawing.Rounded(bounds, TrayDrawing.Scale(this, 8)))
+                using (var fill = new SolidBrush(BackColor))
+                using (var border = new Pen(Color.FromArgb(140, theme.Border), 1f)) {
+                    args.Graphics.FillPath(fill, path);
+                    args.Graphics.DrawPath(border, path);
+                }
             }
         }
     }

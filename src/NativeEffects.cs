@@ -28,7 +28,7 @@ namespace TDock {
         }
     }
 
-    internal sealed class NativeEffects {
+    internal sealed class NativeEffects : IDisposable {
         internal const int MinimumDuration = 300;
         internal const int MaximumDuration = 1200;
         internal const int DurationStep = 10;
@@ -42,7 +42,7 @@ namespace TDock {
         private const int AnimateFlag = 0x10000;
         private const int CenterFlag = 0x20000;
         private const ulong NativeActive = 0x54440001;
-        internal const uint BackendVersion = 0x54440110;
+        internal const uint BackendVersion = 0x54440111;
         private const ulong NativeStopped = 0x54440002;
         private const ulong NativeUnsupported = 0x54440003;
         private const ulong NativeStartFailed = 0x54440004;
@@ -57,11 +57,23 @@ namespace TDock {
 
         private readonly uint legacyControlMessage = RegisterWindowMessage("TDock.Native.Control.v1");
         private readonly uint controlMessage = RegisterWindowMessage("TDock.Native.Control.v2");
+        private readonly ExplorerSymbolManager symbols = new ExplorerSymbolManager();
         private IntPtr nativeLibrary;
         private IntPtr hookCallback;
+        private CheckKnownExplorerBuild knownExplorerCheck;
         private int appliedSettings;
         private IntPtr appliedTaskList;
         private uint failedStopProcess;
+
+        public void Dispose() {
+            symbols.Dispose();
+            if (nativeLibrary != IntPtr.Zero) {
+                FreeLibrary(nativeLibrary);
+                nativeLibrary = IntPtr.Zero;
+                hookCallback = IntPtr.Zero;
+                knownExplorerCheck = null;
+            }
+        }
 
         internal static bool ValidDuration(int duration) {
             return duration >= MinimumDuration && duration <= MaximumDuration && duration % DurationStep == 0;
@@ -120,6 +132,11 @@ namespace TDock {
 
             if (!enabled) return new EffectResult(EffectState.Off, "已停用");
 
+            if (animate && (appliedTaskList != taskList || (appliedSettings & AnimateFlag) == 0)) {
+                EffectResult prepared = PrepareAnimationSymbols(taskList, center, duration);
+                if (prepared != null) return prepared;
+            }
+
             if (state != BackendVersion) {
                 appliedSettings = 0;
                 appliedTaskList = IntPtr.Zero;
@@ -160,6 +177,67 @@ namespace TDock {
             }
             return new EffectResult(animate ? EffectState.On : EffectState.Off,
                 animate ? "已启用 · Windows 原生任务栏" : "动画已停用", layout);
+        }
+
+        private EffectResult PrepareAnimationSymbols(IntPtr taskList, bool center, int duration) {
+            uint pid;
+            if (GetWindowThreadProcessId(taskList, out pid) == 0 || pid == 0) {
+                return new EffectResult(EffectState.Waiting, "正在等待任务栏重建。");
+            }
+            if (pid == failedStopProcess) {
+                return new EffectResult(EffectState.Error, "请先重启资源管理器，再启用 TDock。");
+            }
+            string explorerPath;
+            try {
+                using (var shell = Process.GetProcessById((int)pid)) {
+                    string systemExplorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+                    if (!String.Equals(shell.MainModule.FileName, systemExplorer, StringComparison.OrdinalIgnoreCase)) {
+                        return null;
+                    }
+                    if (!IsBottomTaskList(taskList)) {
+                        return new EffectResult(EffectState.Unsupported, "请将 Windows 经典任务栏放在主屏底部。");
+                    }
+                    foreach (ProcessModule module in shell.Modules) {
+                        if (module.ModuleName.IndexOf("taskdock-win10-native", StringComparison.OrdinalIgnoreCase) >= 0) {
+                            return new EffectResult(EffectState.Conflict, "请先在 Windhawk 中停用旧版 TaskDock。");
+                        }
+                    }
+                    explorerPath = shell.MainModule.FileName;
+                }
+                EnsureLibrary();
+            } catch (ArgumentException) {
+                return new EffectResult(EffectState.Waiting, "正在等待任务栏重建。");
+            } catch (InvalidOperationException) {
+                return new EffectResult(EffectState.Waiting, "正在等待资源管理器就绪。");
+            } catch (Win32Exception error) {
+                return new EffectResult(EffectState.Error, "无法接入任务栏（Windows 错误 " + error.NativeErrorCode + "）。");
+            } catch (IOException error) {
+                return new EffectResult(EffectState.Error, "无法读取 TDock 组件。 " + error.Message);
+            } catch (UnauthorizedAccessException) {
+                return new EffectResult(EffectState.Error, "无法读取 TDock 组件。请检查安装目录权限。");
+            }
+
+            string waitingMessage;
+            string errorMessage;
+            SymbolPrepareState state = symbols.Prepare(explorerPath, IsKnownExplorerBuild, out waitingMessage, out errorMessage);
+            if (state == SymbolPrepareState.Ready) return null;
+
+            CenterState layout = CenterState.Off;
+            if (center) {
+                EffectResult centerOnly = SyncTaskList(taskList, false, true, duration);
+                if (centerOnly.State == EffectState.Unsupported || centerOnly.State == EffectState.Conflict ||
+                    centerOnly.State == EffectState.Error) {
+                    return centerOnly;
+                }
+                layout = centerOnly.Center;
+            }
+            return state == SymbolPrepareState.Pending
+                ? new EffectResult(EffectState.Waiting, waitingMessage, layout)
+                : new EffectResult(EffectState.Error, errorMessage, layout, true);
+        }
+
+        private bool IsKnownExplorerBuild(Guid pdb, uint age, uint imageSize) {
+            return knownExplorerCheck != null && knownExplorerCheck(ref pdb, age, imageSize);
         }
 
         private EffectResult Start(IntPtr taskList, int settings) {
@@ -268,15 +346,25 @@ namespace TDock {
                 VerifyBackend(nativeLibrary);
                 hookCallback = GetProcAddress(nativeLibrary, "TDockTaskbarHook");
                 if (hookCallback == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+                IntPtr knownAddress = GetProcAddress(nativeLibrary, "TDockHasKnownExplorerBuild");
+                knownExplorerCheck = knownAddress != IntPtr.Zero
+                    ? (CheckKnownExplorerBuild)Marshal.GetDelegateForFunctionPointer(knownAddress, typeof(CheckKnownExplorerBuild))
+                    : null;
             } catch {
                 FreeLibrary(nativeLibrary);
                 nativeLibrary = IntPtr.Zero;
+                hookCallback = IntPtr.Zero;
+                knownExplorerCheck = null;
                 throw;
             }
         }
 
         [UnmanagedFunctionPointer(CallingConvention.Winapi)]
         private delegate uint ReadBackendVersion();
+
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private delegate bool CheckKnownExplorerBuild(ref Guid pdb, uint age, uint imageSize);
 
         internal static void VerifyBackend(IntPtr module) {
             IntPtr address = GetProcAddress(module, "TDockBackendVersion");
@@ -285,6 +373,20 @@ namespace TDock {
                 if (version() == BackendVersion) return;
             }
             throw new IOException("TDock.exe 与 TDockNative.dll 的版本不匹配。请从同一个 ZIP 完整解压。");
+        }
+
+        private static bool IsBottomTaskList(IntPtr taskList) {
+            const uint GaRoot = 2;
+            const uint MonitorDefaultToNearest = 2;
+            IntPtr tray = GetAncestor(taskList, GaRoot);
+            if (tray == IntPtr.Zero) return false;
+            NativeRect bounds;
+            if (!GetWindowRect(tray, out bounds)) return false;
+            IntPtr monitor = MonitorFromWindow(tray, MonitorDefaultToNearest);
+            var info = new NativeMonitorInfo { Size = Marshal.SizeOf(typeof(NativeMonitorInfo)) };
+            if (monitor == IntPtr.Zero || !GetMonitorInfo(monitor, ref info)) return false;
+            return (bounds.Right - bounds.Left) > (bounds.Bottom - bounds.Top) &&
+                   bounds.Top >= (info.Monitor.Top + info.Monitor.Bottom) / 2;
         }
 
         private static IntPtr FindTaskList() {
@@ -304,6 +406,36 @@ namespace TDock {
             return sent;
         }
 
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NativeRect {
+            internal int Left;
+            internal int Top;
+            internal int Right;
+            internal int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NativeMonitorInfo {
+            internal int Size;
+            internal NativeRect Monitor;
+            internal NativeRect Work;
+            internal uint Flags;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetWindowRect(IntPtr window, out NativeRect rect);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetMonitorInfo(IntPtr monitor, ref NativeMonitorInfo info);
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern uint RegisterWindowMessage(string name);

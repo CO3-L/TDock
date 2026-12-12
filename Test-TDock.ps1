@@ -4,14 +4,16 @@ param()
 $ErrorActionPreference = 'Stop'
 $build = Join-Path $PSScriptRoot 'build'
 $cmake = (Select-String -LiteralPath (Join-Path $build 'CMakeCache.txt') -Pattern '^CMAKE_COMMAND:INTERNAL=(.*)$').Matches[0].Groups[1].Value
-& $cmake --build $build --config Release --target TDockResamplingTest
+& $cmake --build $build --config Release --target TDockResamplingTest TDockResolverTest
 if ($LASTEXITCODE) { throw 'Native test build failed.' }
 & (Join-Path $build 'Release\TDockResamplingTest.exe')
 if ($LASTEXITCODE) { throw 'Native resampling test failed.' }
+& (Join-Path $build 'Release\TDockResolverTest.exe')
+if ($LASTEXITCODE) { throw 'Native resolver test failed.' }
 
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $source = Join-Path $PSScriptRoot 'src'
-$inputs = @('TDock.cs','TrayPanel.cs','TrayPanelEdge.cs','TrayMenuTheme.cs','NativeEffects.cs','RuntimeLibrary.cs','Preferences.cs','StartupShortcut.cs','ControllerWindow.cs') | ForEach-Object { Join-Path $source $_ }
+$inputs = @('TDock.cs','TrayPanel.cs','TrayPanelEdge.cs','TrayMenuTheme.cs','NativeEffects.cs','ExplorerSymbols.cs','RuntimeLibrary.cs','Preferences.cs','StartupShortcut.cs','ControllerWindow.cs') | ForEach-Object { Join-Path $source $_ }
 $manifest = Join-Path $source 'TDock.manifest'
 $version = ([version]([xml](Get-Content -LiteralPath $manifest -Raw)).assembly.assemblyIdentity.version).ToString(3)
 $zip = Join-Path $PSScriptRoot "dist\TDock-$version-win10-x64.zip"

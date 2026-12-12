@@ -60,6 +60,16 @@ namespace TDock {
             return (value * control.DeviceDpi + 48) / 96;
         }
 
+        internal static Color Blend(Color background, Color foreground, float amount) {
+            int r = (int)Math.Round(background.R + (foreground.R - background.R) * amount);
+            int g = (int)Math.Round(background.G + (foreground.G - background.G) * amount);
+            int b = (int)Math.Round(background.B + (foreground.B - background.B) * amount);
+            return Color.FromArgb(
+                Math.Max(0, Math.Min(255, r)),
+                Math.Max(0, Math.Min(255, g)),
+                Math.Max(0, Math.Min(255, b)));
+        }
+
         internal static GraphicsPath Rounded(RectangleF bounds, float radius) {
             float diameter = Math.Min(2 * radius, Math.Min(bounds.Width, bounds.Height));
             var path = new GraphicsPath();
@@ -178,6 +188,268 @@ namespace TDock {
         }
     }
 
+    internal sealed class TrayResetPill : Button {
+        private TrayMenuTheme theme;
+        private bool hovered;
+        private bool pressed;
+
+        internal TrayResetPill(string label) {
+            Text = label;
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            AutoSize = false;
+            Cursor = Cursors.Hand;
+            TabStop = true;
+            Margin = new Padding(0, 1, 8, 1);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        internal void ApplyTheme(TrayMenuTheme current) {
+            theme = current;
+            UpdateMetrics();
+            Invalidate();
+        }
+
+        internal void UpdateMetrics() {
+            using (var font = CreateLabelFont()) {
+                Size textSize;
+                using (var graphics = CreateGraphics()) {
+                    textSize = TextRenderer.MeasureText(graphics, Text, font, Size.Empty,
+                        TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                }
+                int iconSize = TrayDrawing.Scale(this, 10);
+                int gap = TrayDrawing.Scale(this, 4);
+                int padX = TrayDrawing.Scale(this, 7);
+                int height = TrayDrawing.Scale(this, 21);
+                Size = new Size(padX * 2 + iconSize + gap + textSize.Width, height);
+                MinimumSize = Size;
+            }
+        }
+
+        private Font CreateLabelFont() {
+            return new Font(Font.FontFamily, Font.SizeInPoints * 0.86f, Font.Style);
+        }
+
+        protected override void OnFontChanged(EventArgs args) {
+            base.OnFontChanged(args);
+            UpdateMetrics();
+        }
+
+        protected override void OnDpiChangedAfterParent(EventArgs args) {
+            base.OnDpiChangedAfterParent(args);
+            UpdateMetrics();
+        }
+
+        protected override void OnMouseEnter(EventArgs args) {
+            base.OnMouseEnter(args);
+            hovered = true;
+            Invalidate();
+        }
+
+        protected override void OnMouseLeave(EventArgs args) {
+            base.OnMouseLeave(args);
+            hovered = false;
+            pressed = false;
+            Invalidate();
+        }
+
+        protected override void OnMouseDown(MouseEventArgs args) {
+            base.OnMouseDown(args);
+            if (args.Button == MouseButtons.Left) {
+                pressed = true;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs args) {
+            base.OnMouseUp(args);
+            pressed = false;
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs args) {
+            if (theme == null || theme.HighContrast) {
+                base.OnPaint(args);
+                return;
+            }
+
+            var graphics = args.Graphics;
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            graphics.Clear(theme.Field);
+
+            var pill = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+            float radius = pill.Height / 2f;
+            Color fillColor = pressed
+                ? TrayDrawing.Blend(theme.Surface, theme.Text, 0.13f)
+                : hovered
+                    ? TrayDrawing.Blend(theme.Surface, theme.Text, 0.07f)
+                    : theme.Surface;
+            Color borderColor = hovered || pressed
+                ? TrayDrawing.Blend(theme.Border, theme.Muted, 0.45f)
+                : theme.Border;
+            Color inkColor = !Enabled ? theme.Muted : (hovered || pressed ? theme.Text : theme.Muted);
+
+            using (var shape = TrayDrawing.Rounded(pill, radius))
+            using (var fill = new SolidBrush(fillColor))
+            using (var border = new Pen(borderColor, 1f)) {
+                graphics.FillPath(fill, shape);
+                graphics.DrawPath(border, shape);
+            }
+
+            int iconSize = TrayDrawing.Scale(this, 10);
+            int gap = TrayDrawing.Scale(this, 4);
+            using (var font = CreateLabelFont()) {
+                Size textSize = TextRenderer.MeasureText(graphics, Text, font, Size.Empty,
+                    TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                int contentWidth = iconSize + gap + textSize.Width;
+                float startX = (Width - contentWidth) / 2f;
+                float iconTop = (Height - iconSize) / 2f;
+                DrawResetGlyph(graphics, startX, iconTop, iconSize, inkColor);
+
+                var textRect = new Rectangle((int)Math.Round(startX + iconSize + gap), 0, textSize.Width + 2, Height);
+                TextRenderer.DrawText(graphics, Text, font, textRect, inkColor,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            }
+
+            if (Focused && ShowFocusCues) {
+                ControlPaint.DrawFocusRectangle(graphics, Rectangle.Inflate(ClientRectangle, -2, -2));
+            }
+        }
+
+        private static void DrawResetGlyph(Graphics graphics, float left, float top, float size, Color color) {
+            float inset = size * 0.12f;
+            var arcRect = new RectangleF(left + inset, top + inset, size - inset * 2f, size - inset * 2f);
+            float stroke = Math.Max(1.2f, size * 0.135f);
+            using (var pen = new Pen(color, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
+                // Counter-clockwise arc from upper-left around bottom and right back to upper-left.
+                graphics.DrawArc(pen, arcRect, -135f, 275f);
+                // Small chevron arrowhead at the upper-left end of the arc (approx -135 deg).
+                float cx = arcRect.X + arcRect.Width / 2f;
+                float cy = arcRect.Y + arcRect.Height / 2f;
+                float r = arcRect.Width / 2f;
+                float tipX = cx - r * 0.707f;
+                float tipY = cy - r * 0.707f;
+                float arm = size * 0.28f;
+                graphics.DrawLines(pen, new[] {
+                    new PointF(tipX, tipY - arm * 0.85f),
+                    new PointF(tipX, tipY + arm * 0.20f),
+                    new PointF(tipX + arm * 1.0f, tipY + arm * 0.20f)
+                });
+            }
+        }
+    }
+
+    internal sealed class TrayActionButton : Button {
+        private TrayMenuTheme theme;
+        private bool hovered;
+        private bool pressed;
+
+        internal TrayActionButton(string label) {
+            Text = label;
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            AutoSize = false;
+            Height = 36;
+            MinimumSize = new Size(0, 36);
+            Dock = DockStyle.Fill;
+            Margin = Padding.Empty;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        internal void ApplyTheme(TrayMenuTheme current) {
+            theme = current;
+            BackColor = current.Surface;
+            ForeColor = current.Text;
+            Invalidate();
+        }
+
+        protected override void OnMouseEnter(EventArgs args) {
+            base.OnMouseEnter(args);
+            hovered = true;
+            Invalidate();
+        }
+
+        protected override void OnMouseLeave(EventArgs args) {
+            base.OnMouseLeave(args);
+            hovered = false;
+            pressed = false;
+            Invalidate();
+        }
+
+        protected override void OnMouseDown(MouseEventArgs args) {
+            base.OnMouseDown(args);
+            if (args.Button == MouseButtons.Left) {
+                pressed = true;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs args) {
+            base.OnMouseUp(args);
+            pressed = false;
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs args) {
+            if (theme == null || theme.HighContrast) {
+                base.OnPaint(args);
+                return;
+            }
+
+            var graphics = args.Graphics;
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            graphics.Clear(theme.Surface);
+            if ((hovered || pressed) && Enabled) {
+                Color fillColor = pressed ? TrayDrawing.Blend(theme.Hover, theme.Text, 0.06f) : theme.Hover;
+                using (var shape = TrayDrawing.Rounded(ClientRectangle, TrayDrawing.Scale(this, 7)))
+                using (var fill = new SolidBrush(fillColor)) graphics.FillPath(fill, shape);
+            }
+
+            int inset = TrayDrawing.Scale(this, 8);
+            var label = new Rectangle(inset, 0, Math.Max(0, Width - inset * 2), Height);
+            TextRenderer.DrawText(graphics, Text, Font, label, Enabled ? theme.Text : theme.Muted,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+            if (Focused && ShowFocusCues) {
+                ControlPaint.DrawFocusRectangle(graphics, Rectangle.Inflate(ClientRectangle, -2, -2));
+            }
+        }
+    }
+
+    internal sealed class TrayDivider : Control {
+        private TrayMenuTheme theme;
+
+        internal TrayDivider() {
+            Dock = DockStyle.Fill;
+            Height = 9;
+            MinimumSize = new Size(0, 9);
+            Margin = Padding.Empty;
+            TabStop = false;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        internal void ApplyTheme(TrayMenuTheme current) {
+            theme = current;
+            BackColor = current.Surface;
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs args) {
+            if (theme == null) return;
+            var graphics = args.Graphics;
+            graphics.Clear(theme.Surface);
+            int inset = TrayDrawing.Scale(this, 8);
+            int y = Height / 2;
+            Color lineColor = theme.HighContrast ? theme.Border : Color.FromArgb(140, theme.Border);
+            using (var pen = new Pen(lineColor, 1f)) {
+                graphics.DrawLine(pen, inset, y, Width - inset, y);
+            }
+        }
+    }
+
     internal sealed class DurationSlider : TrackBar {
         private const int GetThumbRect = 0x0419;
         private const int GetChannelRect = 0x041A;
@@ -189,6 +461,7 @@ namespace TDock {
 
         private TrayMenuTheme theme;
         private bool dragging;
+        private bool hovered;
         internal event EventHandler Committed;
 
         internal int Milliseconds {
@@ -231,6 +504,18 @@ namespace TDock {
             if (!dragging) RaiseCommitted();
         }
 
+        protected override void OnMouseEnter(EventArgs args) {
+            base.OnMouseEnter(args);
+            hovered = true;
+            Invalidate();
+        }
+
+        protected override void OnMouseLeave(EventArgs args) {
+            base.OnMouseLeave(args);
+            hovered = false;
+            Invalidate();
+        }
+
         protected override void OnGotFocus(EventArgs args) {
             base.OnGotFocus(args);
             Invalidate();
@@ -269,7 +554,21 @@ namespace TDock {
             using (var fill = new Pen(accent, TrayDrawing.Scale(this, 4)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                 if (x > left) graphics.DrawLine(fill, left, y, x, y);
 
-            float radius = TrayDrawing.Scale(this, 7);
+            // Subtle default-duration anchor notch on the track at 0.72 s.
+            float defaultRatio = (NativeEffects.DefaultDuration - NativeEffects.MinimumDuration) /
+                (float)(NativeEffects.MaximumDuration - NativeEffects.MinimumDuration);
+            float defaultX = left + (right - left) * defaultRatio;
+            float radius = TrayDrawing.Scale(this, 7) + (hovered || dragging ? 0.5f : 0f);
+            if (Math.Abs(x - defaultX) > radius + TrayDrawing.Scale(this, 2)) {
+                float tickHalf = TrayDrawing.Scale(this, 4);
+                Color tickColor = theme.HighContrast
+                    ? theme.Text
+                    : (defaultX < x ? TrayDrawing.Blend(accent, theme.Field, 0.45f) : TrayDrawing.Blend(theme.Border, theme.Muted, 0.55f));
+                using (var tick = new Pen(tickColor, Math.Max(1.5f, TrayDrawing.Scale(this, 2))) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+                    graphics.DrawLine(tick, defaultX, y - tickHalf, defaultX, y + tickHalf);
+                }
+            }
+
             using (var ring = new Pen(theme.Field, TrayDrawing.Scale(this, 2)))
             using (var dot = new SolidBrush(accent)) {
                 var circle = new RectangleF(x - radius, y - radius, 2 * radius, 2 * radius);

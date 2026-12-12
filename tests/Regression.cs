@@ -21,8 +21,14 @@ namespace TDock {
         private static extern bool PostMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr LoadLibraryEx(string path, IntPtr reserved, uint flags);
+        [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+        private static extern IntPtr GetProcAddress(IntPtr module, [MarshalAs(UnmanagedType.LPStr)] string name);
         [DllImport("kernel32.dll")]
         private static extern bool FreeLibrary(IntPtr module);
+
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private delegate bool KnownExplorerCheck(ref Guid pdb, uint age, uint imageSize);
 
         private static void Check(bool ok, string name) {
             if (!ok) throw new Exception(name);
@@ -117,10 +123,15 @@ namespace TDock {
             using (var panel = new TrayPanel(990, true)) {
                 int commits = 0;
                 panel.Duration.Committed += (s, e) => ++commits;
-                var reset = (LinkLabel)typeof(TrayPanel).GetField("resetDuration", flags).GetValue(panel);
-                typeof(LinkLabel).GetMethod("OnLinkClicked", flags).Invoke(reset,
-                    new object[] { new LinkLabelLinkClickedEventArgs(reset.Links[0]) });
-                Check(panel.Duration.Milliseconds == 720 && commits == 1, "reset duration commits once");
+                var layout = (TableLayoutPanel)typeof(TrayPanel).GetField("layout", flags).GetValue(panel);
+                var title = (Label)layout.GetControlFromPosition(0, 0);
+                Check(title.Text == "TDock", "panel title omits version number");
+                var reset = (TrayResetPill)typeof(TrayPanel).GetField("resetDuration", flags).GetValue(panel);
+                var getState = typeof(Control).GetMethod("GetState", flags);
+                Check((bool)getState.Invoke(reset, new object[] { 2 }), "reset pill marked visible when duration differs");
+                typeof(Button).GetMethod("OnClick", flags).Invoke(reset, new object[] { EventArgs.Empty });
+                Check(panel.Duration.Milliseconds == 720 && commits == 1 && !(bool)getState.Invoke(reset, new object[] { 2 }),
+                    "reset duration commits once and hides pill");
             }
         }
 
@@ -136,7 +147,16 @@ namespace TDock {
             string cached = RuntimeLibrary.Prepare(dll, temp, fingerprint);
             var handle = LoadLibraryEx(cached, IntPtr.Zero, 0x1100);
             Check(handle != IntPtr.Zero, "load packaged DLL in test process");
-            try { NativeEffects.VerifyBackend(handle); }
+            try {
+                NativeEffects.VerifyBackend(handle);
+                IntPtr knownAddr = GetProcAddress(handle, "TDockHasKnownExplorerBuild");
+                Check(knownAddr != IntPtr.Zero, "export TDockHasKnownExplorerBuild");
+                var knownCheck = (KnownExplorerCheck)Marshal.GetDelegateForFunctionPointer(knownAddr, typeof(KnownExplorerCheck));
+                Guid bogus = Guid.NewGuid();
+                Check(!knownCheck(ref bogus, 1, 0x5ca000), "reject unknown explorer GUID");
+                Guid known7940 = new Guid("bd61da29-9426-e991-ee3c-c9d082775498");
+                Check(knownCheck(ref known7940, 1, 0x5ca000), "recognize verified Explorer 19041.7940");
+            }
             finally { FreeLibrary(handle); }
             Console.WriteLine("PASS: backend protocol");
             var uninstall = Assembly.LoadFile(Path.Combine(dir, "TDock-Uninstall.exe"));
@@ -154,12 +174,65 @@ namespace TDock {
             }
             Check(busy, "busy cleanup stops with retry path");
             guard.Invoke(null, new object[] { new string[0], "retry-path" });
+
+            // Verify PortableCleanup cleans cached symbol files as well as runtime cache.
+            string fakeAppData = Path.Combine(temp, "uninstall-appdata");
+            string symDir = Path.Combine(fakeAppData, "TDock", "Symbols");
+            string symTmpDir = Path.Combine(symDir, "tmp-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(symTmpDir);
+            File.WriteAllBytes(Path.Combine(symDir, "BD61DA299426E991EE3CC9D082775498-1.sym"), new byte[84]);
+            File.WriteAllText(Path.Combine(symTmpDir, "explorer.pdb"), "dummy");
+            string[] retained = (string[])cleanup.GetMethod("RemoveRuntime", BindingFlags.Static | BindingFlags.NonPublic)
+                .Invoke(null, new object[] { fakeAppData, null });
+            Check(retained.Length == 0 && !Directory.Exists(Path.Combine(fakeAppData, "TDock")),
+                "uninstall removes cached symbols directory");
+        }
+
+        private static void TestExplorerSymbols(string temp) {
+            Check(Marshal.SizeOf(typeof(ExplorerSymbolMap)) == ExplorerSymbolMap.ByteSize, "ExplorerSymbolMap binary size");
+            string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+            ExplorerPeIdentity id;
+            Check(ExplorerSymbolManager.TryReadExplorerIdentity(explorer, out id) &&
+                  id.PdbGuid != Guid.Empty && id.ImageSize > 0 &&
+                  String.Equals(id.PdbName, "explorer.pdb", StringComparison.OrdinalIgnoreCase),
+                "read system explorer.exe CodeView identity");
+
+            string cacheDir = Path.Combine(temp, "sym-cache");
+            var sample = new ExplorerSymbolMap {
+                Magic = ExplorerSymbolMap.ExpectedMagic,
+                Version = ExplorerSymbolMap.ExpectedVersion,
+                Pdb = id.PdbGuid,
+                Age = id.Age,
+                ImageSize = id.ImageSize,
+                TimeDateStamp = id.TimeDateStamp,
+                DrawButtonRva = 0x480f0
+            };
+            ExplorerSymbolManager.TryWriteCache(cacheDir, id, sample);
+            ExplorerSymbolMap loaded;
+            Check(ExplorerSymbolManager.TryReadCache(cacheDir, id, out loaded) &&
+                  loaded.DrawButtonRva == sample.DrawButtonRva && loaded.Matches(id),
+                "symbol cache round-trip");
+
+            ExplorerPeIdentity other = id;
+            other.ImageSize += 0x1000;
+            Check(!ExplorerSymbolManager.TryReadCache(cacheDir, other, out loaded),
+                "symbol cache rejects mismatched ImageSize");
+
+            string testMapName = @"Local\TDock.ExplorerSymbols.Test." + Guid.NewGuid().ToString("N");
+            var manager = new ExplorerSymbolManager(testMapName);
+            using (manager) {
+                string waitMsg, errMsg;
+                Check(manager.Prepare(explorer, cacheDir, (g, a, s) => false, out waitMsg, out errMsg) == SymbolPrepareState.Ready,
+                    "symbol manager publishes cached symbols offline");
+            }
+            Check(!manager.Publish(id, sample), "disposed symbol manager rejects late publish");
         }
 
         [STAThread]
         private static int Main(string[] args) {
             try {
                 TestPackage(args[0], args[1]);
+                TestExplorerSymbols(args[1]);
                 TestStartup(args[1]);
                 TestPanel();
                 TestDelayedReply();
