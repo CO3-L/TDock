@@ -9,8 +9,8 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("TDock")]
 [assembly: System.Reflection.AssemblyProduct("TDock")]
 [assembly: System.Reflection.AssemblyDescription("Windows 10 原生任务栏动画与居中")]
-[assembly: System.Reflection.AssemblyVersion("1.0.2.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.2.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
 
 namespace TDock {
     internal sealed class TrayApplication : ApplicationContext {
@@ -158,12 +158,10 @@ namespace TDock {
             string issue = "";
             string centerStatus = "";
             bool waitingForCenter = false;
-            if (result.State == EffectState.Unsupported || result.State == EffectState.Conflict ||
-                result.State == EffectState.Error) {
+            if (result.State == EffectState.Unsupported || result.State == EffectState.Error) {
                 issue = unavailable ? "" : result.Message;
                 if ((attemptedCenter || centerChangePending) && !result.AnimationFailed) {
                     centerStatus = result.State == EffectState.Unsupported ? "布局不支持" :
-                        result.State == EffectState.Conflict ? "存在冲突" :
                         attemptedCenter ? "启用失败" : "关闭失败";
                 }
             } else if (result.Center == CenterState.NoSpace) {
@@ -174,25 +172,30 @@ namespace TDock {
                 centerStatus = "布局不支持";
             } else if (result.State == EffectState.Waiting) {
                 issue = result.Message;
-                waitingForCenter = centerRequested ? result.Center != CenterState.Centered : centerChangePending;
+                waitingForCenter = centerRequested ? result.Center != CenterState.Centered
+                    : (centerChangePending && !result.SymbolWaiting);
             } else if (centerRequested && result.Center != CenterState.Centered) {
                 issue = WaitingForLayout;
                 waitingForCenter = true;
             }
 
             if (waitingForCenter) {
-                WaitForCenter(issue);
+                WaitForCenter(result.SymbolWaiting ? WaitingForLayout : issue);
             } else {
                 centerChangePending = false;
                 FinishCenterStatus(centerStatus, centerStatus.Length == 0 ? "" : issue);
             }
+            string symbolStatus = result.SymbolWaiting ? result.Message : "";
             panelStatus = waitingForCenter ? "" : issue;
+            if (symbolStatus.Length != 0 && panelStatus != symbolStatus) {
+                panelStatus = symbolStatus + (panelStatus.Length == 0 ? "" : Environment.NewLine + panelStatus);
+            }
             if (animationIssue.Length != 0 && panelStatus != animationIssue) {
                 panelStatus = animationIssue + (panelStatus.Length == 0 ? "" : Environment.NewLine + panelStatus);
             }
             if (panel != null) panel.SetStatus(panelStatus);
 
-            if (issue.Length != 0 || animationIssue.Length != 0) {
+            if (issue.Length != 0 || symbolStatus.Length != 0 || animationIssue.Length != 0) {
                 tray.Text = "TDock · 打开托盘菜单查看状态";
             } else if (result.Center == CenterState.Centered) {
                 tray.Text = result.State == EffectState.On ? "TDock · 动画与居中已启用" : "TDock · 任务栏已居中";
@@ -269,8 +272,7 @@ namespace TDock {
                         refreshQueued = true;
                         continue;
                     }
-                    if (result.State == EffectState.Unsupported || result.State == EffectState.Conflict ||
-                        result.State == EffectState.Error) {
+                    if (result.State == EffectState.Unsupported || result.State == EffectState.Error) {
                         requested = false;
                         if (!result.AnimationFailed) centerRequested = false;
                         UpdateChecks();

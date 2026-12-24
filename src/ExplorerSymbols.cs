@@ -6,6 +6,7 @@ using System.IO;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace TDock {
@@ -106,6 +107,7 @@ namespace TDock {
         private const uint FileMapWrite = 0x0002;
         private const uint MoveFileReplaceExisting = 0x1;
         private const uint LoadLibrarySearchSystem32 = 0x00000800;
+        private const uint SymOptUndname = 0x00000002;
         private const uint SymOptExactSymbols = 0x00000400;
         private const uint SymOptNoPrompts = 0x00080000;
         private const ulong SyntheticBaseAddress = 0x140000000UL;
@@ -115,7 +117,7 @@ namespace TDock {
 
         private readonly object stateLock = new object();
         private readonly string mappingName;
-        private readonly Action<ExplorerPeIdentity, string> download;
+        private readonly Action<ExplorerPeIdentity, string> customDownload;
         private readonly Func<long> timestamp;
         private string cachedPath;
         private long cachedFileLength;
@@ -130,6 +132,8 @@ namespace TDock {
 
         private ExplorerPeIdentity pendingIdentity;
         private bool downloading;
+        private int retryGeneration = 1;
+        private int activeDownloadGeneration;
         private string pendingError;
         private int retrySeconds;
         private long retryAt;
@@ -139,15 +143,27 @@ namespace TDock {
         internal ExplorerSymbolManager(string mappingName = MappingName,
                                        Action<ExplorerPeIdentity, string> download = null, Func<long> timestamp = null) {
             this.mappingName = mappingName;
-            this.download = download ?? DownloadPdb;
+            this.customDownload = download;
             this.timestamp = timestamp ?? Stopwatch.GetTimestamp;
         }
 
         internal void ResetRetry() {
+            HttpWebRequest requestToAbort;
             lock (stateLock) {
+                if (!downloading && retryAt == 0 && retrySeconds == 0 && pendingError == null && activeRequest == null) {
+                    return;
+                }
+                ++retryGeneration;
+                downloading = false;
+                activeDownloadGeneration = 0;
                 retryAt = 0;
                 retrySeconds = 0;
                 pendingError = null;
+                requestToAbort = activeRequest;
+                activeRequest = null;
+            }
+            if (requestToAbort != null) {
+                try { requestToAbort.Abort(); } catch { }
             }
         }
 
@@ -214,9 +230,12 @@ namespace TDock {
                 return SymbolPrepareState.Failed;
             }
 
+            int generation;
             lock (stateLock) {
                 if (disposed) return SymbolPrepareState.Failed;
                 if (TryGetWaitMessage(out waitingMessage)) return SymbolPrepareState.Pending;
+                generation = retryGeneration;
+                activeDownloadGeneration = generation;
                 downloading = true;
                 pendingIdentity = identity;
             }
@@ -224,23 +243,26 @@ namespace TDock {
             string targetPath = explorerPath;
             string targetCache = cacheDirectory;
             ExplorerPeIdentity targetIdentity = identity;
-            Task.Run(() => DownloadAndResolve(targetPath, targetCache, targetIdentity));
+            int targetGeneration = generation;
+            Task.Run(() => DownloadAndResolve(targetPath, targetCache, targetIdentity, targetGeneration));
             waitingMessage = "正在获取当前 Explorer 版本的动画符号…";
             return SymbolPrepareState.Pending;
         }
 
-        private void DownloadAndResolve(string explorerPath, string cacheDirectory, ExplorerPeIdentity identity) {
+        private void DownloadAndResolve(string explorerPath, string cacheDirectory, ExplorerPeIdentity identity, int generation) {
             string failure = null;
             bool retry = false;
             string tempDir = null;
             try {
                 ValidateCacheDirectory(cacheDirectory);
                 Directory.CreateDirectory(cacheDirectory);
+                PruneStaleTempDirectories(cacheDirectory);
                 tempDir = Path.Combine(cacheDirectory, "tmp-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(tempDir);
                 string pdbPath = Path.Combine(tempDir, identity.PdbName);
-                download(identity, pdbPath);
-                if (IsDisposed()) return;
+                if (customDownload != null) customDownload(identity, pdbPath);
+                else DownloadPdb(identity, pdbPath, generation);
+                if (IsCanceled(generation)) return;
 
                 ExplorerSymbolMap map;
                 if (!ResolveFromLocalPdb(explorerPath, tempDir, identity, out map)) {
@@ -249,6 +271,7 @@ namespace TDock {
                     TryWriteCache(cacheDirectory, identity, map);
                     if (!Publish(identity, map) && !IsDisposed()) failure = "无法共享当前 Explorer 版本的动画符号。";
                 }
+            } catch (OperationCanceledException) {
             } catch (WebException error) {
                 using (var response = error.Response as HttpWebResponse) {
                     if (IsTransient(error.Status, response == null ? 0 : (int)response.StatusCode)) {
@@ -267,16 +290,38 @@ namespace TDock {
                     try { Directory.Delete(tempDir, true); } catch { }
                 }
                 lock (stateLock) {
-                    downloading = false;
-                    pendingError = failure;
-                    if (retry && !disposed) {
-                        retrySeconds = retrySeconds == 0 ? 15 : Math.Min(300, retrySeconds * 2);
-                        retryAt = timestamp() + retrySeconds * Stopwatch.Frequency;
-                    } else {
-                        retrySeconds = 0;
-                        retryAt = 0;
+                    if (activeDownloadGeneration == generation) {
+                        downloading = false;
+                        activeDownloadGeneration = 0;
+                    }
+                    if (retryGeneration == generation && !disposed) {
+                        pendingError = failure;
+                        if (retry) {
+                            retrySeconds = retrySeconds == 0 ? 15 : Math.Min(300, retrySeconds * 2);
+                            retryAt = timestamp() + retrySeconds * Stopwatch.Frequency;
+                        } else {
+                            retrySeconds = 0;
+                            retryAt = 0;
+                        }
                     }
                 }
+            }
+        }
+
+        private static void PruneStaleTempDirectories(string cacheDirectory) {
+            try {
+                DateTime cutoff = DateTime.UtcNow.AddMinutes(-10);
+                foreach (string dir in Directory.EnumerateDirectories(cacheDirectory, "tmp-*")) {
+                    string name = Path.GetFileName(dir);
+                    Guid parsed;
+                    if (name == null || name.Length != 36 || !Guid.TryParseExact(name.Substring(4), "N", out parsed)) {
+                        continue;
+                    }
+                    if (!IsLink(dir) && Directory.GetLastWriteTimeUtc(dir) < cutoff) {
+                        try { Directory.Delete(dir, true); } catch { }
+                    }
+                }
+            } catch {
             }
         }
 
@@ -323,6 +368,8 @@ namespace TDock {
             } catch (IOException) {
                 return false;
             } catch (UnauthorizedAccessException) {
+                return false;
+            } catch (ArgumentException) {
                 return false;
             }
         }
@@ -386,7 +433,7 @@ namespace TDock {
                     reader.ReadUInt32();  // AddressOfRawData (RVA)
                     uint pointerToRawData = reader.ReadUInt32();
                     if (type != 2 || dataSize < 25 || dataSize > 512 ||
-                        pointerToRawData == 0 || pointerToRawData + dataSize > stream.Length) {
+                        pointerToRawData == 0 || (long)pointerToRawData + dataSize > stream.Length) {
                         continue;
                     }
                     stream.Position = pointerToRawData;
@@ -432,7 +479,7 @@ namespace TDock {
             return name.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase);
         }
 
-        private void DownloadPdb(ExplorerPeIdentity identity, string destinationPath) {
+        private void DownloadPdb(ExplorerPeIdentity identity, string destinationPath, int generation) {
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
             string url = SymbolServerBase + identity.PdbName + "/" + identity.ServerDirectory + "/" + identity.PdbName;
             var request = (HttpWebRequest)WebRequest.Create(url);
@@ -443,7 +490,7 @@ namespace TDock {
             request.AllowAutoRedirect = true;
 
             lock (stateLock) {
-                if (disposed) throw new OperationCanceledException();
+                if (disposed || retryGeneration != generation) throw new OperationCanceledException();
                 activeRequest = request;
             }
             try {
@@ -457,7 +504,7 @@ namespace TDock {
                     using (Stream input = response.GetResponseStream())
                     using (var output = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None)) {
                         if (input == null) throw new IOException("Empty symbol response.");
-                        CopyPdb(input, output, response.ContentLength);
+                        CopyPdb(input, output, response.ContentLength, () => IsCanceled(generation));
                     }
                 }
             } finally {
@@ -468,14 +515,19 @@ namespace TDock {
         }
 
         internal void CopyPdb(Stream input, Stream output, long expectedLength) {
+            CopyPdb(input, output, expectedLength, IsDisposed);
+        }
+
+        private void CopyPdb(Stream input, Stream output, long expectedLength, Func<bool> isCanceled) {
             byte[] buffer = new byte[65536];
             long total = 0;
             while (true) {
-                if (IsDisposed()) throw new OperationCanceledException();
+                if (isCanceled()) throw new OperationCanceledException();
                 int read;
                 try {
                     read = input.Read(buffer, 0, buffer.Length);
                 } catch (IOException error) {
+                    if (isCanceled()) throw new OperationCanceledException();
                     throw new WebException("Symbol download interrupted.", error, WebExceptionStatus.ReceiveFailure, null);
                 }
                 if (read == 0) break;
@@ -495,6 +547,10 @@ namespace TDock {
 
         private bool IsDisposed() {
             lock (stateLock) return disposed;
+        }
+
+        private bool IsCanceled(int generation) {
+            lock (stateLock) return disposed || retryGeneration != generation;
         }
 
         internal static bool ResolveFromLocalPdb(string explorerPath, string pdbDirectory,
@@ -527,7 +583,12 @@ namespace TDock {
                         uint removeTaskItem = LookupRva(symFromName, session, loadedBase,
                             "?RemoveTaskItem@CTaskBtnGroup@@UEAAHPEAUITaskItem@@@Z");
                         if (removeTaskItem == 0) {
-                            removeTaskItem = LookupRva(symFromName, session, loadedBase, "CTaskBtnGroup::RemoveTaskItem");
+                            symSetOptions(SymOptExactSymbols | SymOptNoPrompts | SymOptUndname);
+                            try {
+                                removeTaskItem = LookupRva(symFromName, session, loadedBase, "CTaskBtnGroup::RemoveTaskItem");
+                            } finally {
+                                symSetOptions(SymOptExactSymbols | SymOptNoPrompts);
+                            }
                         }
 
                         map = new ExplorerSymbolMap {
@@ -592,6 +653,8 @@ namespace TDock {
                 return false;
             } catch (UnauthorizedAccessException) {
                 return false;
+            } catch (ArgumentException) {
+                return false;
             }
         }
 
@@ -649,7 +712,12 @@ namespace TDock {
                     }
                 }
                 byte[] bytes = map.ToBytes();
-                Marshal.Copy(bytes, 0, mappingView, bytes.Length);
+                // Commit magic last so a concurrent reader never sees valid Magic with partial RVAs.
+                Marshal.WriteInt32(mappingView, 0, 0);
+                Thread.MemoryBarrier();
+                Marshal.Copy(bytes, 4, IntPtr.Add(mappingView, 4), bytes.Length - 4);
+                Thread.MemoryBarrier();
+                Marshal.WriteInt32(mappingView, 0, unchecked((int)ExplorerSymbolMap.ExpectedMagic));
                 publishedIdentity = identity;
                 hasPublished = true;
                 return true;

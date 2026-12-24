@@ -1,4 +1,3 @@
-// Rendering adapted from TaskDock native v0.7.4.3.
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif

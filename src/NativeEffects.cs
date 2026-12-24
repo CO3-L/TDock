@@ -7,7 +7,7 @@ using System.Threading;
 
 namespace TDock {
     internal enum EffectState {
-        Off, On, Waiting, Unsupported, Conflict, Error
+        Off, On, Waiting, Unsupported, Error
     }
 
     internal enum CenterState {
@@ -19,12 +19,15 @@ namespace TDock {
         internal readonly string Message;
         internal readonly CenterState Center;
         internal readonly bool AnimationFailed;
+        internal readonly bool SymbolWaiting;
 
-        internal EffectResult(EffectState state, string message, CenterState center = CenterState.Off, bool animationFailed = false) {
+        internal EffectResult(EffectState state, string message, CenterState center = CenterState.Off,
+                              bool animationFailed = false, bool symbolWaiting = false) {
             State = state;
             Message = message;
             Center = center;
             AnimationFailed = animationFailed;
+            SymbolWaiting = symbolWaiting;
         }
     }
 
@@ -203,12 +206,8 @@ namespace TDock {
                         return null;
                     }
                     if (!IsBottomTaskList(taskList)) {
-                        return new EffectResult(EffectState.Unsupported, "请将 Windows 经典任务栏放在主屏底部。");
-                    }
-                    foreach (ProcessModule module in shell.Modules) {
-                        if (module.ModuleName.IndexOf("taskdock-win10-native", StringComparison.OrdinalIgnoreCase) >= 0) {
-                            return new EffectResult(EffectState.Conflict, "请先在 Windhawk 中停用旧版 TaskDock。");
-                        }
+                        return FatalWithCleanup(taskList, backendActive, EffectState.Unsupported,
+                            "请将 Windows 经典任务栏放在主屏底部。");
                     }
                     explorerPath = shell.MainModule.FileName;
                 }
@@ -218,11 +217,14 @@ namespace TDock {
             } catch (InvalidOperationException) {
                 return new EffectResult(EffectState.Waiting, "正在等待资源管理器就绪。");
             } catch (Win32Exception error) {
-                return new EffectResult(EffectState.Error, "无法接入任务栏（Windows 错误 " + error.NativeErrorCode + "）。");
+                return FatalWithCleanup(taskList, backendActive, EffectState.Error,
+                    "无法接入任务栏（Windows 错误 " + error.NativeErrorCode + "）。");
             } catch (IOException error) {
-                return new EffectResult(EffectState.Error, "无法读取 TDock 组件。 " + error.Message);
+                return FatalWithCleanup(taskList, backendActive, EffectState.Error,
+                    "无法读取 TDock 组件。 " + error.Message);
             } catch (UnauthorizedAccessException) {
-                return new EffectResult(EffectState.Error, "无法读取 TDock 组件。请检查安装目录权限。");
+                return FatalWithCleanup(taskList, backendActive, EffectState.Error,
+                    "无法读取 TDock 组件。请检查安装目录权限。");
             }
 
             string errorMessage;
@@ -233,18 +235,28 @@ namespace TDock {
             return SyncWithoutAnimation(taskList, center, duration, backendActive, failed ? errorMessage : waitingMessage, failed);
         }
 
+        private EffectResult FatalWithCleanup(IntPtr taskList, bool backendActive, EffectState state, string message) {
+            if (backendActive) {
+                EffectResult stopped = Stop(taskList, controlMessage);
+                if (stopped.State != EffectState.Off) return stopped;
+            }
+            return new EffectResult(state, message);
+        }
+
         private EffectResult SyncWithoutAnimation(IntPtr taskList, bool center, int duration, bool backendActive,
                                                   string message, bool failed) {
             CenterState layout = CenterState.Off;
+            bool centerBusy = false;
             if (center || backendActive) {
                 EffectResult centerOnly = SyncTaskList(taskList, false, center, duration);
-                if (centerOnly.State == EffectState.Unsupported || centerOnly.State == EffectState.Conflict ||
-                    centerOnly.State == EffectState.Error) {
+                if (centerOnly.State == EffectState.Unsupported || centerOnly.State == EffectState.Error) {
                     return centerOnly;
                 }
                 layout = centerOnly.Center;
+                centerBusy = centerOnly.State == EffectState.Waiting;
             }
-            return new EffectResult(failed ? EffectState.Error : EffectState.Waiting, message, layout, failed);
+            return new EffectResult(failed ? EffectState.Error : EffectState.Waiting, message, layout, failed,
+                                    !failed && !centerBusy);
         }
 
         private bool IsKnownExplorerBuild(Guid pdb, uint age, uint imageSize) {
@@ -264,11 +276,6 @@ namespace TDock {
                     string systemExplorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
                     if (!String.Equals(shell.MainModule.FileName, systemExplorer, StringComparison.OrdinalIgnoreCase)) {
                         return new EffectResult(EffectState.Unsupported, "当前任务栏由其他程序提供。");
-                    }
-                    foreach (ProcessModule module in shell.Modules) {
-                        if (module.ModuleName.IndexOf("taskdock-win10-native", StringComparison.OrdinalIgnoreCase) >= 0) {
-                            return new EffectResult(EffectState.Conflict, "请先在 Windhawk 中停用旧版 TaskDock。");
-                        }
                     }
                 }
 

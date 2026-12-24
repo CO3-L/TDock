@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstring>
 
 #include "../third_party/minhook-1.3.4/src/hde/hde64.h"
@@ -278,7 +279,7 @@ bool DecodeStackBaseDisplacement(const hde64s& hs, bool& isRsp, int32_t& disp) {
     return true;
 }
 
-// Verify BUTTONRENDERINFO offsets (+0x04 bounds, +0x108 itemIndex, +0x130 hoverOpacity, size 0x140)
+// Verify BUTTONRENDERINFO anchors (+0x108 itemIndex, +0x130 hoverOpacity, +0x138 tail flag)
 // across Render, _DrawRegularButton, and _GetStatesFromRenderInfo before enabling layout-dependent hooks.
 bool VerifyButtonRenderInfoLayout(const PeImage& pe,
                                   uint32_t renderBegin, uint32_t renderEnd,
@@ -419,13 +420,23 @@ uint32_t FindCanAnimateCloseCaller(const PeImage& pe, uint32_t canAnimateRva,
 bool ReadSharedSymbolMap(ExplorerSymbolMap& map) {
     HANDLE mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, kSymbolMappingName);
     if (!mapping) return false;
-    const void* view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, sizeof(ExplorerSymbolMap));
+    const auto* view = static_cast<const volatile uint32_t*>(
+        MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, sizeof(ExplorerSymbolMap)));
+    bool ok = false;
     if (view) {
-        std::memcpy(&map, view, sizeof(map));
-        UnmapViewOfFile(view);
+        const uint32_t magicBefore = view[0];
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (magicBefore == kSymbolMappingMagic) {
+            std::memcpy(&map, const_cast<const uint32_t*>(view), sizeof(map));
+            std::atomic_thread_fence(std::memory_order_acquire);
+            ok = view[0] == kSymbolMappingMagic &&
+                 map.magic == kSymbolMappingMagic &&
+                 map.version == kSymbolMappingVersion;
+        }
+        UnmapViewOfFile(const_cast<const uint32_t*>(view));
     }
     CloseHandle(mapping);
-    return view != nullptr && map.magic == kSymbolMappingMagic && map.version == kSymbolMappingVersion;
+    return ok;
 }
 
 }  // namespace

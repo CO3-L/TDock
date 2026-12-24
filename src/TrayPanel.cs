@@ -21,6 +21,7 @@ namespace TDock {
         internal readonly TrayActionButton ExitButton;
 
         private readonly TableLayoutPanel layout;
+        private readonly TableLayoutPanel durationLayout;
         private readonly RoundedTrayCard durationCard;
         private readonly TrayDivider divider;
         private readonly TrayPanelEdge edge = new TrayPanelEdge();
@@ -71,10 +72,12 @@ namespace TDock {
             centerDetails.SetToolTip(resetDuration, "恢复默认弹跳时长 " + Seconds(NativeEffects.DefaultDuration));
             resetDuration.Click += (sender, args) =>
                 Duration.Value = NativeEffects.DefaultDuration / NativeEffects.DurationStep;
+            resetDuration.SizeChanged += (sender, args) => UpdateDurationRowMetrics();
+            resetDuration.MarginChanged += (sender, args) => UpdateDurationRowMetrics();
             Duration.ValueChanged += (sender, args) => UpdateDurationReadout();
             UpdateDurationReadout();
 
-            var durationLayout = new TableLayoutPanel {
+            durationLayout = new TableLayoutPanel {
                 ColumnCount = 3, RowCount = 3, Dock = DockStyle.Fill, Margin = Padding.Empty
             };
             durationLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -204,6 +207,7 @@ namespace TDock {
             ForeColor = current.Text;
             durationCard.ApplyTheme(current);
             resetDuration.ApplyTheme(current);
+            UpdateDurationRowMetrics();
             foreach (Label label in new[] { minimum, maximum, status, saveStatus }) label.ForeColor = current.Muted;
             AnimationSwitch.ApplyTheme(current);
             CenterSwitch.ApplyTheme(current);
@@ -248,6 +252,21 @@ namespace TDock {
                 parameters.ExStyle = (parameters.ExStyle | toolWindow) & ~appWindow;
                 return parameters;
             }
+        }
+
+        private void UpdateDurationRowMetrics() {
+            if (durationLayout == null || durationLayout.RowStyles.Count < 3) return;
+            float headerHeight = Math.Max(
+                TrayDrawing.Scale(this, 24),
+                resetDuration.Height + resetDuration.Margin.Vertical);
+            float footerHeight = TrayDrawing.Scale(this, 18);
+            if (durationLayout.RowStyles[0].Height != headerHeight) durationLayout.RowStyles[0].Height = headerHeight;
+            if (durationLayout.RowStyles[2].Height != footerHeight) durationLayout.RowStyles[2].Height = footerHeight;
+        }
+
+        protected override void ScaleControl(SizeF factor, BoundsSpecified specified) {
+            base.ScaleControl(factor, specified);
+            UpdateDurationRowMetrics();
         }
 
         protected override void OnSizeChanged(EventArgs args) {

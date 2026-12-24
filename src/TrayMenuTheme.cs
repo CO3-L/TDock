@@ -213,18 +213,22 @@ namespace TDock {
 
         internal void UpdateMetrics() {
             using (var font = CreateLabelFont()) {
-                Size textSize;
-                using (var graphics = CreateGraphics()) {
-                    textSize = TextRenderer.MeasureText(graphics, Text, font, Size.Empty,
-                        TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-                }
+                Size textSize = TextRenderer.MeasureText(Text, font, Size.Empty,
+                    TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
                 int iconSize = TrayDrawing.Scale(this, 10);
                 int gap = TrayDrawing.Scale(this, 4);
                 int padX = TrayDrawing.Scale(this, 7);
                 int height = TrayDrawing.Scale(this, 21);
-                Size = new Size(padX * 2 + iconSize + gap + textSize.Width, height);
-                MinimumSize = Size;
+                Size target = new Size(padX * 2 + iconSize + gap + textSize.Width, height);
+                MinimumSize = Size.Empty;
+                Size = target;
+                MinimumSize = target;
             }
+        }
+
+        protected override void ScaleControl(SizeF factor, BoundsSpecified specified) {
+            base.ScaleControl(factor, specified);
+            UpdateMetrics();
         }
 
         private Font CreateLabelFont() {

@@ -29,6 +29,14 @@ namespace TDock {
         private static extern IntPtr GetProcAddress(IntPtr module, [MarshalAs(UnmanagedType.LPStr)] string name);
         [DllImport("kernel32.dll")]
         private static extern bool FreeLibrary(IntPtr module);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr OpenFileMapping(uint access, bool inherit, string name);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr MapViewOfFile(IntPtr mapping, uint access, uint high, uint low, UIntPtr bytes);
+        [DllImport("kernel32.dll")]
+        private static extern bool UnmapViewOfFile(IntPtr address);
+        [DllImport("kernel32.dll")]
+        private static extern bool CloseHandle(IntPtr handle);
 
         [UnmanagedFunctionPointer(CallingConvention.Winapi)]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -82,10 +90,19 @@ namespace TDock {
                 var fallback = typeof(NativeEffects).GetMethod("SyncWithoutAnimation",
                     BindingFlags.Instance | BindingFlags.NonPublic);
                 var waiting = (EffectResult)fallback.Invoke(effects, new object[] { receiver, true, 720, true, "retry", false });
-                Check(waiting.State == EffectState.Waiting && !waiting.AnimationFailed &&
+                Check(waiting.State == EffectState.Waiting && !waiting.AnimationFailed && waiting.SymbolWaiting &&
                       waiting.Center == CenterState.Centered && !animation, "network wait preserves centering");
                 waiting = (EffectResult)fallback.Invoke(effects, new object[] { receiver, false, 720, true, "retry", false });
-                Check(waiting.Center == CenterState.Off && stopped, "centering can be disabled while waiting for symbols");
+                Check(waiting.Center == CenterState.Off && waiting.SymbolWaiting && stopped,
+                      "centering can be disabled while waiting for symbols");
+                stopped = false;
+                var fatalCleanup = typeof(NativeEffects).GetMethod("FatalWithCleanup",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                var detached = (EffectResult)fatalCleanup.Invoke(effects, new object[] {
+                    receiver, true, EffectState.Unsupported, "layout unsupported"
+                });
+                Check(detached.State == EffectState.Unsupported && stopped,
+                      "fatal layout check detaches active backend");
                 effects.Dispose();
             } finally {
                 PostMessage(receiver, 0x8012, IntPtr.Zero, IntPtr.Zero);
@@ -132,6 +149,30 @@ namespace TDock {
                 Check((string)status.GetValue(app) == error.Message, "actionable error survives centering");
                 show.Invoke(app, new object[] { new EffectResult(EffectState.On, "", CenterState.Centered), true });
                 Check((string)status.GetValue(app) == "", "successful animation clears issue");
+
+                var centerReqField = typeof(TrayApplication).GetField("centerRequested", flags);
+                var centerPendingField = typeof(TrayApplication).GetField("centerChangePending", flags);
+                var centerTextField = typeof(TrayApplication).GetField("centerStatusText", flags);
+                var pendingCenterMsgField = typeof(TrayApplication).GetField("pendingCenterMessage", flags);
+                centerReqField.SetValue(app, false);
+                centerPendingField.SetValue(app, true);
+                show.Invoke(app, new object[] {
+                    new EffectResult(EffectState.Waiting, "动画资源下载中断，将自动重试。", CenterState.Off, false, true),
+                    false
+                });
+                Check(!(bool)centerPendingField.GetValue(app) && (string)centerTextField.GetValue(app) == "" &&
+                      (string)status.GetValue(app) == "动画资源下载中断，将自动重试。",
+                      "disabling center during symbol wait keeps retry banner without pending layout status");
+
+                centerReqField.SetValue(app, true);
+                centerPendingField.SetValue(app, true);
+                show.Invoke(app, new object[] {
+                    new EffectResult(EffectState.Waiting, "动画资源下载中断，将自动重试。", CenterState.Waiting, false, true),
+                    true
+                });
+                Check((string)pendingCenterMsgField.GetValue(app) == "正在等待任务栏排版…" &&
+                      (string)status.GetValue(app) == "动画资源下载中断，将自动重试。",
+                      "enabling center during symbol wait keeps separate center and symbol messages");
             }
             using (var panel = new TrayPanel(990, true)) {
                 int commits = 0;
@@ -140,8 +181,14 @@ namespace TDock {
                 var title = (Label)layout.GetControlFromPosition(0, 0);
                 Check(title.Text == "TDock", "panel title omits version number");
                 var reset = (TrayResetPill)typeof(TrayPanel).GetField("resetDuration", flags).GetValue(panel);
+                var durationLayout = (TableLayoutPanel)typeof(TrayPanel).GetField("durationLayout", flags).GetValue(panel);
                 var getState = typeof(Control).GetMethod("GetState", flags);
                 Check((bool)getState.Invoke(reset, new object[] { 2 }), "reset pill marked visible when duration differs");
+                int pillHeightBeforeScale = reset.Height;
+                panel.Scale(new System.Drawing.SizeF(1.5f, 1.5f));
+                Check(reset.Height == pillHeightBeforeScale &&
+                      durationLayout.RowStyles[0].Height >= reset.Height + reset.Margin.Vertical,
+                      "reset pill avoids double DPI scaling and fits header row");
                 typeof(Button).GetMethod("OnClick", flags).Invoke(reset, new object[] { EventArgs.Empty });
                 Check(panel.Duration.Milliseconds == 720 && commits == 1 && !(bool)getState.Invoke(reset, new object[] { 2 }),
                     "reset duration commits once and hides pill");
@@ -275,6 +322,39 @@ namespace TDock {
                   !ExplorerSymbolManager.IsTransient(WebExceptionStatus.ProtocolError, 404) &&
                   !ExplorerSymbolManager.IsTransient(WebExceptionStatus.TrustFailure, 0),
                   "retry temporary service failures only");
+
+            // A stale download failing after ResetRetry must not poison a subsequent re-enable.
+            string cancelCacheDir = Path.Combine(temp, "cancel-cache");
+            string staleTmp = Path.Combine(cancelCacheDir, "tmp-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(staleTmp);
+            Directory.SetLastWriteTimeUtc(staleTmp, DateTime.UtcNow.AddMinutes(-30));
+            var firstStarted = new ManualResetEventSlim(false);
+            var releaseFirst = new ManualResetEventSlim(false);
+            var firstFinished = new ManualResetEventSlim(false);
+            int raceAttempts = 0;
+            using (var manager = new ExplorerSymbolManager(@"Local\TDock.Test." + Guid.NewGuid().ToString("N"),
+                (id, file) => {
+                    int call = Interlocked.Increment(ref raceAttempts);
+                    if (call == 1) {
+                        firstStarted.Set();
+                        releaseFirst.Wait(5000);
+                        try { throw new InvalidDataException("Stale failure"); }
+                        finally { firstFinished.Set(); }
+                    }
+                    throw new WebException("Second attempt", WebExceptionStatus.Timeout);
+                }, () => 0)) {
+                string wait, error;
+                Check(manager.Prepare(explorer, cancelCacheDir, null, out wait, out error) == SymbolPrepareState.Pending &&
+                      firstStarted.Wait(5000), "in-flight download starts");
+                Check(!Directory.Exists(staleTmp), "stale symbol temp directory pruned");
+                manager.ResetRetry();
+                releaseFirst.Set();
+                Check(firstFinished.Wait(5000), "canceled download exits");
+                Thread.Sleep(50);
+                Check(manager.Prepare(explorer, cancelCacheDir, null, out wait, out error) == SymbolPrepareState.Pending &&
+                      error == "" && SpinWait.SpinUntil(() => Volatile.Read(ref raceAttempts) == 2, 5000),
+                      "stale failure after ResetRetry does not poison next enable");
+            }
         }
 
         private static void TestOnlineSymbols(string explorer, ExplorerPeIdentity id, string temp) {
@@ -337,6 +417,24 @@ namespace TDock {
                 string waitMsg, errMsg;
                 Check(manager.Prepare(explorer, cacheDir, (g, a, s) => false, out waitMsg, out errMsg) == SymbolPrepareState.Ready,
                     "symbol manager publishes cached symbols offline");
+                IntPtr mapping = OpenFileMapping(0x0004, false, testMapName);
+                Check(mapping != IntPtr.Zero, "open published symbol mapping");
+                try {
+                    IntPtr view = MapViewOfFile(mapping, 0x0004, 0, 0, new UIntPtr(ExplorerSymbolMap.ByteSize));
+                    Check(view != IntPtr.Zero, "map published symbol bytes");
+                    try {
+                        byte[] raw = new byte[ExplorerSymbolMap.ByteSize];
+                        Marshal.Copy(view, raw, 0, raw.Length);
+                        ExplorerSymbolMap published;
+                        Check(ExplorerSymbolMap.TryFromBytes(raw, out published) &&
+                              published.Matches(id) && published.DrawButtonRva == sample.DrawButtonRva,
+                              "published symbol mapping matches expected layout");
+                    } finally {
+                        UnmapViewOfFile(view);
+                    }
+                } finally {
+                    CloseHandle(mapping);
+                }
             }
             Check(!manager.Publish(id, sample), "disposed symbol manager rejects late publish");
             TestPdbDownload(temp);
