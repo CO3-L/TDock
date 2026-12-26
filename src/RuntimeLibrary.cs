@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace TDock {
@@ -12,21 +13,38 @@ namespace TDock {
             string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TDock", "Runtime");
             using (var stream = typeof(RuntimeLibrary).Assembly.GetManifestResourceStream("TDock.NativeSHA256")) {
                 if (stream == null) throw new IOException("缺少组件校验信息，请重新解压 TDock。");
-                using (var reader = new StreamReader(stream)) return Prepare(source, folder, reader.ReadToEnd().Trim());
+                using (var reader = new StreamReader(stream)) {
+                    return Prepare(source, folder, reader.ReadToEnd().Trim(),
+                        TaskbarBackendFactory.NativeDllName, TaskbarBackendFactory.RuntimeDllPrefix);
+                }
             }
         }
 
         internal static string Prepare(string source, string folder, string expectedDigest) {
-            // Explorer can retain a loaded module. The uninstaller cleans up these copies.
+            return Prepare(source, folder, expectedDigest,
+                TaskbarBackendFactory.NativeDllName, TaskbarBackendFactory.RuntimeDllPrefix);
+        }
+
+        private static readonly Regex Hex64Dll = new Regex(
+            @"\A[0-9A-F]{64}\.dll\z",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly Regex TempFile = new Regex(
+            @"\A[0-9A-F]{32}\.tmp\z",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        internal static string Prepare(string source, string folder, string expectedDigest, string dllName, string runtimePrefix) {
+            // Explorer can retain a loaded module. The uninstaller cleans up these copies,
+            // and startup best-effort prunes unlocked leftovers from earlier versions.
             byte[] contents = File.ReadAllBytes(source);
             using (var sha = SHA256.Create()) {
                 string digest = HashText(sha.ComputeHash(contents));
                 if (!String.Equals(digest, expectedDigest, StringComparison.OrdinalIgnoreCase)) {
-                    throw new IOException("TDock.exe 与 TDockNative.dll 不匹配，请从同一个 ZIP 完整解压。");
+                    throw new IOException("TDock.exe 与 " + dllName + " 不匹配，请从同一个 ZIP 完整解压。");
                 }
                 folder = Path.GetFullPath(folder);
                 Directory.CreateDirectory(folder);
-                string path = Path.Combine(folder, "TDockNative-" + digest + ".dll");
+                string currentName = runtimePrefix + digest + ".dll";
+                string path = Path.Combine(folder, currentName);
                 using (OpenPublishLock(folder)) {
                     if (!Matches(path, digest, sha)) {
                         ReplaceCache(path, contents);
@@ -34,8 +52,29 @@ namespace TDock {
                             throw new IOException("TDock 的运行组件完整性校验失败。");
                         }
                     }
+                    PruneStaleCaches(folder, runtimePrefix, currentName);
                     return path;
                 }
+            }
+        }
+
+        private static void PruneStaleCaches(string folder, string runtimePrefix, string currentName) {
+            try {
+                if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) return;
+                foreach (string file in Directory.EnumerateFiles(folder)) {
+                    string name = Path.GetFileName(file);
+                    if (String.Equals(name, currentName, StringComparison.OrdinalIgnoreCase)) continue;
+                    bool staleDll = name.StartsWith(runtimePrefix, StringComparison.OrdinalIgnoreCase) &&
+                                    Hex64Dll.IsMatch(name.Substring(runtimePrefix.Length));
+                    if (!staleDll && !TempFile.IsMatch(name)) continue;
+                    try {
+                        if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) == 0) File.Delete(file);
+                    } catch (IOException) {
+                    } catch (UnauthorizedAccessException) {
+                    }
+                }
+            } catch (IOException) {
+            } catch (UnauthorizedAccessException) {
             }
         }
 

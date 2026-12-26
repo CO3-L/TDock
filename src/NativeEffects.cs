@@ -5,37 +5,24 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 
+[assembly: System.Reflection.AssemblyDescription("Windows 10 原生任务栏动画与居中")]
+
 namespace TDock {
-    internal enum EffectState {
-        Off, On, Waiting, Unsupported, Error
-    }
+    internal static class TaskbarBackendFactory {
+        internal const string NativeDllName = "TDockNative.dll";
+        internal const string RuntimeDllPrefix = "TDockNative-";
 
-    internal enum CenterState {
-        Off, Waiting, Centered, NoSpace, Unavailable
-    }
-
-    internal sealed class EffectResult {
-        internal readonly EffectState State;
-        internal readonly string Message;
-        internal readonly CenterState Center;
-        internal readonly bool AnimationFailed;
-        internal readonly bool SymbolWaiting;
-
-        internal EffectResult(EffectState state, string message, CenterState center = CenterState.Off,
-                              bool animationFailed = false, bool symbolWaiting = false) {
-            State = state;
-            Message = message;
-            Center = center;
-            AnimationFailed = animationFailed;
-            SymbolWaiting = symbolWaiting;
+        internal static ITaskbarBackend Create() {
+            return new NativeEffects();
         }
     }
 
-    internal sealed class NativeEffects : IDisposable {
-        internal const int MinimumDuration = 300;
-        internal const int MaximumDuration = 1200;
-        internal const int DurationStep = 10;
-        internal const int DefaultDuration = 720;
+    internal sealed class NativeEffects : ITaskbarBackend {
+        internal const int MinimumDuration = EffectLimits.MinimumDuration;
+        internal const int MaximumDuration = EffectLimits.MaximumDuration;
+        internal const int DurationStep = EffectLimits.DurationStep;
+        internal const int DefaultDuration = EffectLimits.DefaultDuration;
+        internal const string UnsupportedMessage = "此版本支持 Windows 10 22H2 x64。";
 
         private const uint EnableCommand = 1;
         private const uint QueryCommand = 2;
@@ -79,8 +66,12 @@ namespace TDock {
             }
         }
 
+        public bool SupportsCenter { get { return true; } }
+        public string UnsupportedWindowsMessage { get { return UnsupportedMessage; } }
+        bool ITaskbarBackend.IsSupportedWindows() { return IsSupportedWindows(); }
+
         internal static bool ValidDuration(int duration) {
-            return duration >= MinimumDuration && duration <= MaximumDuration && duration % DurationStep == 0;
+            return EffectLimits.ValidDuration(duration);
         }
 
         internal static bool IsSupportedWindows() {
@@ -88,9 +79,9 @@ namespace TDock {
             return Environment.Is64BitProcess && version.Major == 10 && version.Build == 19045;
         }
 
-        internal EffectResult Sync(bool animate, bool center, int duration) {
+        public EffectResult Sync(bool animate, bool center, int duration) {
             if (!IsSupportedWindows()) {
-                return new EffectResult(EffectState.Unsupported, "此版本支持 Windows 10 22H2 x64。");
+                return new EffectResult(EffectState.Unsupported, UnsupportedMessage);
             }
             if (controlMessage == 0) {
                 return new EffectResult(EffectState.Error, "无法初始化 TDock 与任务栏的通信。");

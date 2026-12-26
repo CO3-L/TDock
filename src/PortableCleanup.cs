@@ -15,10 +15,10 @@ namespace TDock {
         internal const string SettingsKey = @"Software\TDock";
 
         private const string AppName = "TDock.exe";
-        private static readonly string[] PackageFiles = { "README.md", "MinHook-LICENSE.txt", "TDockNative.dll", AppName };
+        private static readonly string[] LegacyPackageFiles = { "README.md", "MinHook-LICENSE.txt", "TDockNative.dll", AppName };
         private static readonly string[] SettingNames = { "EffectsEnabled", "CenterTaskbar", "ClickDurationMs" };
         private static readonly Regex CacheFile = new Regex(
-            @"\A(?:TDockNative-[0-9A-F]{64}\.dll|[0-9A-F]{32}\.tmp)\z",
+            @"\A(?:(?:TDockNative|TDockWin11Tap)-[0-9A-F]{64}\.dll|[0-9A-F]{32}\.tmp)\z",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private static readonly Regex SymbolCacheFile = new Regex(
             @"\A(?:[0-9A-F]{32}-[0-9A-F]+\.sym|[0-9A-F]{32}\.tmp)\z",
@@ -30,6 +30,7 @@ namespace TDock {
         private readonly string packageDirectory;
         private readonly string shortcut;
         private readonly string defaultFolder;
+        private readonly List<string> packageFiles = new List<string>();
         private readonly Dictionary<string, string> digests = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         internal PortableCleanup(string packageDirectory, string startupDirectory) {
@@ -39,7 +40,26 @@ namespace TDock {
             using (Stream resource = typeof(PortableCleanup).Assembly.GetManifestResourceStream("TDock.PortableFiles"))
             using (var reader = new StreamReader(resource)) {
                 defaultFolder = reader.ReadLine();
-                foreach (string file in PackageFiles) digests.Add(file, reader.ReadLine());
+                var lines = new List<string>();
+                string line;
+                while ((line = reader.ReadLine()) != null) {
+                    if (line.Length != 0) lines.Add(line);
+                }
+                if (lines.Count > 0 && lines[0].IndexOf('\t') >= 0) {
+                    foreach (string entry in lines) {
+                        int split = entry.IndexOf('\t');
+                        if (split <= 0 || split == entry.Length - 1) continue;
+                        string file = entry.Substring(0, split);
+                        string digest = entry.Substring(split + 1);
+                        packageFiles.Add(file);
+                        digests.Add(file, digest);
+                    }
+                } else {
+                    for (int i = 0; i < LegacyPackageFiles.Length && i < lines.Count; i++) {
+                        packageFiles.Add(LegacyPackageFiles[i]);
+                        digests.Add(LegacyPackageFiles[i], lines[i]);
+                    }
+                }
             }
         }
 
@@ -51,7 +71,7 @@ namespace TDock {
 
         internal void VerifyPackage() {
             if (IsLink(packageDirectory) ||
-                !PackageFiles.Where(name => name != "MinHook-LICENSE.txt").Any(MatchesPackageFile)) {
+                !packageFiles.Where(name => name != "MinHook-LICENSE.txt").Any(MatchesPackageFile)) {
                 throw new IOException("请先完整解压 TDock 的 ZIP，然后在解压目录中打开 TDock-Uninstall.exe。");
             }
         }
@@ -174,7 +194,7 @@ namespace TDock {
 
         internal void RemovePackageFiles() {
             if (IsLink(packageDirectory)) throw new IOException("解压目录指向其他位置，请手动清理。");
-            foreach (string name in PackageFiles) {
+            foreach (string name in packageFiles) {
                 if (MatchesPackageFile(name)) File.Delete(Path.Combine(packageDirectory, name));
             }
         }

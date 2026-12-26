@@ -19,8 +19,8 @@ namespace TDock {
 
         internal static int Duration {
             get {
-                int value = ReadInt("ClickDurationMs", NativeEffects.DefaultDuration);
-                return NativeEffects.ValidDuration(value) ? value : NativeEffects.DefaultDuration;
+                int value = ReadInt("ClickDurationMs", EffectLimits.DefaultDuration);
+                return EffectLimits.ValidDuration(value) ? value : EffectLimits.DefaultDuration;
             }
             set { WriteInt("ClickDurationMs", value); }
         }

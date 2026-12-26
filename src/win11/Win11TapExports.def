@@ -1,0 +1,5 @@
+LIBRARY TDockWin11Tap
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE
+    TDockBackendVersion

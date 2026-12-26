@@ -8,9 +8,9 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("TDock")]
 [assembly: System.Reflection.AssemblyProduct("TDock")]
-[assembly: System.Reflection.AssemblyDescription("Windows 10 原生任务栏动画与居中")]
 [assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
 [assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.1")]
 
 namespace TDock {
     internal sealed class TrayApplication : ApplicationContext {
@@ -19,8 +19,9 @@ namespace TDock {
         private const int CenterStatusDelay = 350;
         private const string WaitingForLayout = "正在等待任务栏排版…";
 
-        private readonly NativeEffects effects = new NativeEffects();
-        private readonly bool supported = NativeEffects.IsSupportedWindows();
+        private readonly ITaskbarBackend effects = TaskbarBackendFactory.Create();
+        private readonly bool supported;
+        private readonly bool supportsCenter;
         private TrayPanel panel;
         private readonly NotifyIcon tray;
         private readonly System.Windows.Forms.Timer refresh = new System.Windows.Forms.Timer { Interval = RefreshInterval };
@@ -43,8 +44,10 @@ namespace TDock {
         private string centerStatusDetails = "";
 
         internal TrayApplication(Icon icon) {
+            supported = effects.IsSupportedWindows();
+            supportsCenter = effects.SupportsCenter;
             requested = supported && Preferences.EffectsEnabled;
-            centerRequested = supported && Preferences.CenterTaskbar;
+            centerRequested = supported && supportsCenter && Preferences.CenterTaskbar;
             duration = Preferences.Duration;
 
             tray = new NotifyIcon { Icon = icon };
@@ -69,7 +72,7 @@ namespace TDock {
             ShowResult(supported
                 ? new EffectResult(requested || centerRequested ? EffectState.Waiting : EffectState.Off, "正在连接任务栏…",
                     centerRequested ? CenterState.Waiting : CenterState.Off)
-                : new EffectResult(EffectState.Unsupported, "此版本支持 Windows 10 22H2 x64。"), centerRequested);
+                : new EffectResult(EffectState.Unsupported, effects.UnsupportedWindowsMessage), centerRequested);
         }
 
         internal void Start() {
@@ -87,26 +90,28 @@ namespace TDock {
         private TrayPanel EnsurePanel() {
             if (panel != null) return panel;
 
-            panel = new TrayPanel(duration, supported);
+            panel = new TrayPanel(duration, supported, supportsCenter);
             panel.AnimationSwitch.Click += (sender, args) => {
                 animationIssue = "";
                 requested = panel.AnimationSwitch.Checked;
                 SaveSetting(() => Preferences.EffectsEnabled = requested, "动画开关仅在本次运行生效。");
                 RefreshEffects();
             };
-            panel.CenterSwitch.Click += (sender, args) => {
-                centerRequested = panel.CenterSwitch.Checked;
-                ++centerChange;
-                centerChangePending = true;
-                centerSaveIssue = TrySetting(() => Preferences.CenterTaskbar = centerRequested, "居中开关仅在本次运行生效。");
-                if (centerRequested) {
-                    WaitForCenter(WaitingForLayout);
-                    refresh.Interval = FirstCenterCheck;
-                } else {
-                    FinishCenterStatus("", "");
-                }
-                RefreshEffects();
-            };
+            if (supportsCenter) {
+                panel.CenterSwitch.Click += (sender, args) => {
+                    centerRequested = panel.CenterSwitch.Checked;
+                    ++centerChange;
+                    centerChangePending = true;
+                    centerSaveIssue = TrySetting(() => Preferences.CenterTaskbar = centerRequested, "居中开关仅在本次运行生效。");
+                    if (centerRequested) {
+                        WaitForCenter(WaitingForLayout);
+                        refresh.Interval = FirstCenterCheck;
+                    } else {
+                        FinishCenterStatus("", "");
+                    }
+                    RefreshEffects();
+                };
+            }
             panel.StartupSwitch.Click += (sender, args) => {
                 string executable = Application.ExecutablePath;
                 SaveSetting(() => StartupShortcut.SetEnabled(StartupShortcut.ShortcutPath, executable,

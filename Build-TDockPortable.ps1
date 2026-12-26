@@ -4,17 +4,12 @@ param([string]$OutputDirectory = (Join-Path $PSScriptRoot 'dist'))
 $ErrorActionPreference = 'Stop'
 $dist = Join-Path $PSScriptRoot 'dist'
 $app = Join-Path $dist 'TDock.exe'
-$versionInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($app)
-$version = '{0}.{1}.{2}' -f $versionInfo.FileMajorPart, $versionInfo.FileMinorPart, $versionInfo.FileBuildPart
-$bundle = "TDock-$version-win10-x64"
+$version = & (Join-Path $PSScriptRoot 'Get-TDockVersion.ps1') -AppPath $app
+$bundle = "TDock-$($version.Release)-win10-x64"
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $source = Join-Path $PSScriptRoot 'src'
 $icon = Join-Path $PSScriptRoot 'assets\TDock.ico'
 $appManifest = Join-Path $source 'TDock.manifest'
-$expectedVersion = ([xml](Get-Content -LiteralPath $appManifest -Raw)).assembly.assemblyIdentity.version
-if ("$version.$($versionInfo.FilePrivatePart)" -ne $expectedVersion) {
-    throw 'TDock.exe does not match the source version. Run Build-TDock.ps1 before packaging.'
-}
 
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $stage = Join-Path ([IO.Path]::GetTempPath()) ('TDock-package-' + [Guid]::NewGuid().ToString('N'))
@@ -50,8 +45,9 @@ try {
 
     $versionSource = Join-Path $stage 'PortableVersion.cs'
     @(
-        "[assembly: System.Reflection.AssemblyVersion(""$version.0"")]"
-        "[assembly: System.Reflection.AssemblyFileVersion(""$version.0"")]"
+        "[assembly: System.Reflection.AssemblyVersion(""$($version.File)"")]"
+        "[assembly: System.Reflection.AssemblyFileVersion(""$($version.File)"")]"
+        "[assembly: System.Reflection.AssemblyInformationalVersion(""$($version.Release)"")]"
     ) | Set-Content -LiteralPath $versionSource -Encoding Ascii
     $uninstaller = Join-Path $stage 'TDock-Uninstall.exe'
     $sources = @('PortableUninstall.cs', 'PortableCleanup.cs', 'PendingCacheCleanup.cs', 'ExplorerRestart.cs',

@@ -1,6 +1,8 @@
 # 编译与安装包
 /build/
+/build-win11/
 /dist/
+/dist-win11/
 /out/
 /CMakeUserPresets.json
 

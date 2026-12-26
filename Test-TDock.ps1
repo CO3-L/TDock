@@ -13,10 +13,10 @@ if ($LASTEXITCODE) { throw 'Native resolver test failed.' }
 
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $source = Join-Path $PSScriptRoot 'src'
-$inputs = @('TDock.cs','TrayPanel.cs','TrayPanelEdge.cs','TrayMenuTheme.cs','NativeEffects.cs','ExplorerSymbols.cs','RuntimeLibrary.cs','Preferences.cs','StartupShortcut.cs','ControllerWindow.cs') | ForEach-Object { Join-Path $source $_ }
+$inputs = @('TDock.cs','TaskbarBackend.cs','TrayPanel.cs','TrayPanelEdge.cs','TrayMenuTheme.cs','NativeEffects.cs','ExplorerSymbols.cs','RuntimeLibrary.cs','Preferences.cs','StartupShortcut.cs','ControllerWindow.cs') | ForEach-Object { Join-Path $source $_ }
 $manifest = Join-Path $source 'TDock.manifest'
-$version = ([version]([xml](Get-Content -LiteralPath $manifest -Raw)).assembly.assemblyIdentity.version).ToString(3)
-$zip = Join-Path $PSScriptRoot "dist\TDock-$version-win10-x64.zip"
+$version = & (Join-Path $PSScriptRoot 'Get-TDockVersion.ps1')
+$zip = Join-Path $PSScriptRoot "dist\TDock-$($version.Release)-win10-x64.zip"
 $digest = ((Get-Content -LiteralPath "$zip.sha256" -Raw).Trim() -split '\s+')[0]
 if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $digest) { throw 'Incorrect ZIP digest.' }
 
@@ -25,6 +25,9 @@ $pkg = Join-Path $run 'package'
 New-Item -Path $run -ItemType Directory | Out-Null
 try {
     Expand-Archive -LiteralPath $zip -DestinationPath $pkg
+    foreach ($exe in @('TDock.exe','TDock-Uninstall.exe')) {
+        $null = & (Join-Path $PSScriptRoot 'Get-TDockVersion.ps1') -AppPath (Join-Path $pkg $exe)
+    }
     $expected = @('README.md','TDock.exe','TDockNative.dll','TDock-Uninstall.exe','MinHook-LICENSE.txt')
     if (Compare-Object $expected @((Get-ChildItem -LiteralPath $pkg -Force).Name)) { throw 'Unexpected package contents.' }
     $runner = Join-Path $run 'Regression.exe'

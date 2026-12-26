@@ -1,12 +1,23 @@
-# TDock 1.1.0
+# TDock 1.1
 
-TDock 为 Windows 10 原生任务栏添加图标悬停放大、点击弹跳和居中。点击托盘图标即可调整开关与弹跳时长。
+TDock 为 Windows 10 与 Windows 11 原生任务栏添加图标悬停放大与点击弹跳（Windows 10 版另支持图标居中）。点击托盘图标即可调整开关与弹跳时长。
 
-[下载最新免安装版](https://github.com/CO3-L/TDock/releases/latest)
+## 下载免安装版
+
+根据系统选择一个 ZIP，完整解压后双击 `TDock.exe`。按 `Win + R`，输入 `winver` 即可查看 Windows 版本。
+
+| 下载 TDock 1.1 | 适用系统 | 任务栏布局 |
+| --- | --- | --- |
+| [**Windows 11 x64**](https://github.com/CO3-L/TDock/releases/download/v1.1/TDock-1.1-win11-x64.zip) | Windows 11 22H2 及以上 | 跟随系统的居中或靠左设置 |
+| [**Windows 10 x64**](https://github.com/CO3-L/TDock/releases/download/v1.1/TDock-1.1-win10-x64.zip) | Windows 10 22H2 | 支持主屏底部经典任务栏，可在 TDock 中开关居中 |
+
+[查看发行说明和 SHA-256 校验文件](https://github.com/CO3-L/TDock/releases/tag/v1.1)
 
 ## 兼容性
 
-适用于 **Windows 10 22H2 x64** 的主屏底部经典任务栏。Windows 的系统版本和资源管理器（Explorer）的文件版本可以不同。
+**Windows 11** 版支持原生任务栏、多显示器、DPI 切换和自动隐藏，无需管理员权限或下载符号。
+
+**Windows 10** 版的动画支持取决于资源管理器（Explorer）组件版本。它与 Windows 系统版本可以不同。
 
 | Explorer 组件版本 | 悬停放大和点击弹跳 | 图标居中 |
 | --- | --- | --- |
@@ -17,17 +28,27 @@ Explorer 属性页显示的版本文字可能和实际组件版本不同。TDock
 
 ## 使用
 
-下载 ZIP 后完整解压，双击 `TDock.exe`。点击系统托盘中的 TDock 图标可调整设置。首次运行默认开启「动画」和「居中」，「开机自启」默认关闭。
+点击系统托盘中的 TDock 图标可调整设置。两个版本首次运行都默认开启「动画」、关闭「开机自启」。Windows 10 版还会默认开启「居中」。
 
 从旧版升级时，先退出旧版，把新版完整解压到单独的文件夹再启动。已保存的偏好会沿用。若要开机启动新版，请打开「开机自启」。如果原来的快捷方式指向其他目录，核对路径并确认后即可切换。无需先卸载旧版。
 
 ## 卸载
 
-运行解压目录里的 `TDock-Uninstall.exe`。如果缓存 DLL 被占用，可在确认后重启资源管理器，或选择下次登录 Windows 时自动清理。详细步骤见 [免安装版说明](README-portable.md)。
+运行解压目录里的 `TDock-Uninstall.exe`。如果缓存 DLL 被占用，可在确认后重启资源管理器，或选择下次登录 Windows 时自动清理。详细步骤见 [Windows 11 版说明](README-portable-win11.md) 和 [Windows 10 版说明](README-portable.md)。
 
 ## 从源码构建
 
-在 Windows 上准备 Visual Studio 2022 x64 C++ 工具、Windows SDK、CMake 3.20 或更新版本，以及 .NET Framework 4.8。然后在项目目录运行以下命令。
+在 Windows 上准备 Visual Studio 2022 x64 C++ 工具、Windows 11 SDK（`10.0.26100.0`）、CMake 3.20 或更新版本，以及 .NET Framework 4.8。然后在项目目录运行以下命令：
+
+**Windows 11 版（输出位于 `dist-win11/`）：**
+
+```powershell
+.\Build-TDockWin11.ps1
+.\Build-TDockWin11Portable.ps1
+.\Test-TDockWin11.ps1
+```
+
+**Windows 10 版（输出位于 `dist/`）：**
 
 ```powershell
 .\Build-TDock.ps1
@@ -35,9 +56,9 @@ Explorer 属性页显示的版本文字可能和实际组件版本不同。TDock
 .\Test-TDock.ps1
 ```
 
-输出位于 `dist/`，包括免安装 ZIP 和对应的 SHA-256 校验文件。回归测试使用独立消息窗口和临时目录，检查图标缩放、配置超时、托盘状态、自启切换、清理提示和包内组件。测试不接入 Explorer，无法覆盖真实任务栏绘制。
+两个版本各自输出免安装 ZIP 和对应的 SHA-256 校验文件。回归测试使用独立消息窗口和临时目录，检查图标缩放、配置超时、托盘状态、自启切换、清理提示和包内组件。测试不接入 Explorer，无法覆盖真实任务栏绘制。
 
-默认测试使用编译器生成的 PDB 检查文件头，并模拟断网、重试和损坏文件。运行 `.\Test-TDock.ps1 -OnlineSymbols` 可额外跳过内置适配表，从微软下载本机 Explorer 的符号并验证解析和离线复用。测试缓存会在结束后清理。
+Windows 10 版默认测试使用编译器生成的 PDB 检查文件头，并模拟断网、重试和损坏文件。运行 `.\Test-TDock.ps1 -OnlineSymbols` 可额外跳过内置适配表，从微软下载本机 Explorer 的符号并验证解析和离线复用。测试缓存会在结束后清理。
 
 ## 许可
 

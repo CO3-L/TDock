@@ -9,7 +9,7 @@ namespace TDock {
     internal sealed class TrayPanel : Form {
         private const int DwmCloak = 13;
         private const uint InvalidateAndPaintChildren = 0x0001 | 0x0004 | 0x0080 | 0x0100;
-        private const string OverflowClass = "NotifyIconOverflowWindow";
+        private static readonly string[] OverflowClasses = { "TopLevelWindowForOverflowXamlIsland", "NotifyIconOverflowWindow" };
         private const uint RootWindow = 2;
         private const int WindowActivation = 0x0006;
         private const int KeyDownMessage = 0x0100;
@@ -36,8 +36,9 @@ namespace TDock {
         private TrayMenuTheme theme;
         private Point popupAnchor;
         private IntPtr overflow;
+        private string overflowClass;
 
-        internal TrayPanel(int duration, bool supported) {
+        internal TrayPanel(int duration, bool supported, bool showCenterSwitch = true) {
             Text = "TDock";
             AccessibleName = "TDock 托盘菜单";
             Font = SystemFonts.MenuFont;
@@ -63,15 +64,15 @@ namespace TDock {
             readout = CreateLabel("", ContentAlignment.MiddleRight);
             readout.AutoSize = true;
             readout.MinimumSize = new Size(46, 0);
-            minimum = CreateLabel(Seconds(NativeEffects.MinimumDuration), ContentAlignment.MiddleLeft);
-            maximum = CreateLabel(Seconds(NativeEffects.MaximumDuration), ContentAlignment.MiddleRight);
+            minimum = CreateLabel(Seconds(EffectLimits.MinimumDuration), ContentAlignment.MiddleLeft);
+            maximum = CreateLabel(Seconds(EffectLimits.MaximumDuration), ContentAlignment.MiddleRight);
             resetDuration = new TrayResetPill("默认") {
-                AccessibleName = "恢复默认弹跳时长 " + Seconds(NativeEffects.DefaultDuration),
+                AccessibleName = "恢复默认弹跳时长 " + Seconds(EffectLimits.DefaultDuration),
                 Anchor = AnchorStyles.Right
             };
-            centerDetails.SetToolTip(resetDuration, "恢复默认弹跳时长 " + Seconds(NativeEffects.DefaultDuration));
+            centerDetails.SetToolTip(resetDuration, "恢复默认弹跳时长 " + Seconds(EffectLimits.DefaultDuration));
             resetDuration.Click += (sender, args) =>
-                Duration.Value = NativeEffects.DefaultDuration / NativeEffects.DurationStep;
+                Duration.Value = EffectLimits.DefaultDuration / EffectLimits.DurationStep;
             resetDuration.SizeChanged += (sender, args) => UpdateDurationRowMetrics();
             resetDuration.MarginChanged += (sender, args) => UpdateDurationRowMetrics();
             Duration.ValueChanged += (sender, args) => UpdateDurationReadout();
@@ -106,29 +107,38 @@ namespace TDock {
             status = CreateNote();
             saveStatus = CreateNote();
             layout = new TableLayoutPanel {
-                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 9, Margin = Padding.Empty,
+                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = showCenterSwitch ? 9 : 8, Margin = Padding.Empty,
                 AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 292));
             for (int row = 0; row < layout.RowCount; row++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.Controls.Add(title, 0, 0);
-            layout.Controls.Add(AnimationSwitch, 0, 1);
-            layout.Controls.Add(CenterSwitch, 0, 2);
-            layout.Controls.Add(durationCard, 0, 3);
-            layout.Controls.Add(StartupSwitch, 0, 4);
-            layout.Controls.Add(status, 0, 5);
-            layout.Controls.Add(saveStatus, 0, 6);
-            layout.Controls.Add(divider, 0, 7);
-            layout.Controls.Add(ExitButton, 0, 8);
+            int rowIndex = 0;
+            layout.Controls.Add(title, 0, rowIndex++);
+            layout.Controls.Add(AnimationSwitch, 0, rowIndex++);
+            if (showCenterSwitch) layout.Controls.Add(CenterSwitch, 0, rowIndex++);
+            layout.Controls.Add(durationCard, 0, rowIndex++);
+            layout.Controls.Add(StartupSwitch, 0, rowIndex++);
+            layout.Controls.Add(status, 0, rowIndex++);
+            layout.Controls.Add(saveStatus, 0, rowIndex++);
+            layout.Controls.Add(divider, 0, rowIndex++);
+            layout.Controls.Add(ExitButton, 0, rowIndex++);
             Controls.Add(layout);
             UpdateTheme();
         }
 
         internal void ShowAt(Point anchor) {
             popupAnchor = anchor;
-            IntPtr flyout = FindWindow(OverflowClass, null);
-            overflow = flyout != IntPtr.Zero && GetAncestor(WindowFromPoint(anchor), RootWindow) == flyout
-                ? flyout : IntPtr.Zero;
+            overflow = IntPtr.Zero;
+            overflowClass = null;
+            IntPtr hitRoot = GetAncestor(WindowFromPoint(anchor), RootWindow);
+            foreach (string cls in OverflowClasses) {
+                IntPtr flyout = FindWindow(cls, null);
+                if (flyout != IntPtr.Zero && hitRoot == flyout) {
+                    overflow = flyout;
+                    overflowClass = cls;
+                    break;
+                }
+            }
             UpdateTheme();
             // Lay out wrapped status text before anchoring the popup to the cursor.
             PerformLayout();
@@ -185,7 +195,7 @@ namespace TDock {
 
         private void UpdateDurationReadout() {
             readout.Text = Seconds(Duration.Milliseconds);
-            resetDuration.Visible = Duration.Enabled && Duration.Milliseconds != NativeEffects.DefaultDuration;
+            resetDuration.Visible = Duration.Enabled && Duration.Milliseconds != EffectLimits.DefaultDuration;
         }
 
         private Point PopupLocation(Point anchor, Size popupSize) {
@@ -345,8 +355,10 @@ namespace TDock {
 
         private void DismissOverflow() {
             IntPtr flyout = overflow;
+            string cls = overflowClass;
             overflow = IntPtr.Zero;
-            if (flyout != IntPtr.Zero && IsWindowVisible(flyout) && flyout == FindWindow(OverflowClass, null)) {
+            overflowClass = null;
+            if (flyout != IntPtr.Zero && cls != null && IsWindowVisible(flyout) && flyout == FindWindow(cls, null)) {
                 // Escape takes the shell's own dismissal path and resets its chevron state.
                 PostMessage(flyout, KeyDownMessage, new IntPtr((int)Keys.Escape), new IntPtr(1));
             }

@@ -469,7 +469,7 @@ namespace TDock {
         internal event EventHandler Committed;
 
         internal int Milliseconds {
-            get { return Value * NativeEffects.DurationStep; }
+            get { return Value * EffectLimits.DurationStep; }
         }
 
         internal DurationSlider(int milliseconds) {
@@ -479,11 +479,11 @@ namespace TDock {
             Dock = DockStyle.Fill;
             Margin = Padding.Empty;
             TickStyle = TickStyle.None;
-            Minimum = NativeEffects.MinimumDuration / NativeEffects.DurationStep;
-            Maximum = NativeEffects.MaximumDuration / NativeEffects.DurationStep;
+            Minimum = EffectLimits.MinimumDuration / EffectLimits.DurationStep;
+            Maximum = EffectLimits.MaximumDuration / EffectLimits.DurationStep;
             SmallChange = 1;
             LargeChange = 5;
-            Value = milliseconds / NativeEffects.DurationStep;
+            Value = milliseconds / EffectLimits.DurationStep;
             SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         }
 
@@ -559,8 +559,8 @@ namespace TDock {
                 if (x > left) graphics.DrawLine(fill, left, y, x, y);
 
             // Subtle default-duration anchor notch on the track at 0.72 s.
-            float defaultRatio = (NativeEffects.DefaultDuration - NativeEffects.MinimumDuration) /
-                (float)(NativeEffects.MaximumDuration - NativeEffects.MinimumDuration);
+            float defaultRatio = (EffectLimits.DefaultDuration - EffectLimits.MinimumDuration) /
+                (float)(EffectLimits.MaximumDuration - EffectLimits.MinimumDuration);
             float defaultX = left + (right - left) * defaultRatio;
             float radius = TrayDrawing.Scale(this, 7) + (hovered || dragging ? 0.5f : 0f);
             if (Math.Abs(x - defaultX) > radius + TrayDrawing.Scale(this, 2)) {

@@ -204,7 +204,24 @@ namespace TDock {
             try { RuntimeLibrary.Prepare(dll, temp, new string('0', 64)); }
             catch (IOException) { rejected = true; }
             Check(rejected, "mismatched fingerprint rejected");
-            string cached = RuntimeLibrary.Prepare(dll, temp, fingerprint);
+            string staleUnlocked = Path.Combine(temp, "TDockNative-" + new string('A', 64) + ".dll");
+            string staleLocked = Path.Combine(temp, "TDockNative-" + new string('B', 64) + ".dll");
+            string staleTmp = Path.Combine(temp, new string('C', 32) + ".tmp");
+            string unrelated = Path.Combine(temp, "keep-user-file.txt");
+            File.WriteAllBytes(staleUnlocked, new byte[] { 1, 2, 3 });
+            File.WriteAllBytes(staleLocked, new byte[] { 4, 5, 6 });
+            File.WriteAllBytes(staleTmp, new byte[] { 7, 8, 9 });
+            File.WriteAllText(unrelated, "keep");
+            string cached;
+            using (new FileStream(staleLocked, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) {
+                cached = RuntimeLibrary.Prepare(dll, temp, fingerprint);
+            }
+            Check(!File.Exists(staleUnlocked) && !File.Exists(staleTmp) &&
+                  File.Exists(staleLocked) && File.Exists(unrelated) && File.Exists(cached),
+                  "startup prunes unlocked stale Win10 cache DLLs while skipping locked and unrelated files");
+            RuntimeLibrary.Prepare(dll, temp, fingerprint);
+            Check(!File.Exists(staleLocked) && File.Exists(cached),
+                  "unlocked stale Win10 cache DLL is pruned automatically on next startup");
             var handle = LoadLibraryEx(cached, IntPtr.Zero, 0x1100);
             Check(handle != IntPtr.Zero, "load packaged DLL in test process");
             try {
